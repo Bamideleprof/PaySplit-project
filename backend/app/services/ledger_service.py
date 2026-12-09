@@ -54,7 +54,7 @@ def balance(db: Session, code: str) -> int:
     if not acct:
         return 0
     rows = dict(db.execute(
-        select(LedgerEntry.direction, func.coalesce(func.sum(LedgerEntry.amount), 0))
+        select(LedgerEntry.direction, func.coalesce(func.sum(LedgerEntry.amount_kobo), 0))
         .where(LedgerEntry.account_id == acct.id).group_by(LedgerEntry.direction)
     ).all())
     debits, credits = int(rows.get("debit", 0)), int(rows.get("credit", 0))
@@ -62,19 +62,49 @@ def balance(db: Session, code: str) -> int:
 
 
 def post(db: Session, txn: Transaction, lines: list[Line]) -> None:
-    """Posts one balanced journal under `txn`. Debiting a user account can never overdraw it."""
+    """
+    Posts one balanced journal under `txn`. Rejects if the journal doesn't balance
+    or if any user account would go negative. Idempotent: re-posting is a no-op.
+    """
+    # 0. Idempotency guard: if txn already has entries, don't post again.
+    existing = db.scalar(
+        select(LedgerEntry.id).where(LedgerEntry.transaction_id == txn.id).limit(1)
+    )
+    if existing is not None:
+        return  # already posted — safe to retry
+
+    # 1. Balance check
     validate_journal(lines)
-    accounts = {}
-    for code, _, _ in sorted(lines, key=lambda l: l[0]):  # sorted: consistent lock order
+
+    # 2. Lock accounts in a stable order to prevent deadlocks
+    accounts: dict[str, LedgerAccount] = {}
+    for code, _, _ in sorted(lines, key=lambda l: l[0]):
         accounts[code] = get_account(db, code, lock=True)
+
+    # 3. Compute net per-account changes (credit = +, debit = -)
     net: dict[str, int] = {}
     for code, direction, amount in lines:
         net[code] = net.get(code, 0) + (amount if direction == "credit" else -amount)
+
+    # 4. Reject overdrafts on non-system accounts
     for code, delta in net.items():
-        if not code.startswith("SYSTEM:") and delta < 0 and balance(db, code) + delta < 0:
-            raise InsufficientFunds(f"Insufficient funds in {code}")
+        if not code.startswith("SYSTEM:") and delta < 0:
+            current = balance(db, code)
+            if current + delta < 0:
+                raise InsufficientFunds(
+                    f"Insufficient funds in {code}: balance={current}, delta={delta}"
+                )
+
+    # 5. Write immutable lines
     for code, direction, amount in lines:
-        db.add(LedgerEntry(transaction_id=txn.id, account_id=accounts[code].id, direction=direction, amount=amount))
+        db.add(
+            LedgerEntry(
+                transaction_id=txn.id,
+                account_id=accounts[code].id,
+                direction=direction,
+                amount_kobo=amount,
+            )
+        )
     db.flush()
 
 

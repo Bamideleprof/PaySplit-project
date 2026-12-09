@@ -19,6 +19,7 @@ GROUPS = {"wallet": ["wallet_allocation", "wallet_to_salary"], "beneficiary": ["
 def query_for(user_id: int, group="all", status=None, wallet_id=None, beneficiary_id=None, date_from: date | None = None,
               date_to: date | None = None, q: str | None = None):
     stmt = select(Transaction).where(Transaction.user_id == user_id)
+    stmt = stmt.where(Transaction.type.notin_(["settlement", "reversal"]))   # ← ADD THIS LINE
     if group in GROUPS:
         stmt = stmt.where(Transaction.type.in_(GROUPS[group]))
     if status:
@@ -59,7 +60,7 @@ def list_transactions(group: str = "all", status: str | None = None, wallet_id: 
 
 def _owned(db, user, tid) -> Transaction:
     t = db.get(Transaction, tid)
-    if not t or t.user_id != user.id:
+    if not t or t.user_id != user.id or t.type in ("settlement", "reversal"):
         raise not_found("Transaction not found.")
     return t
 

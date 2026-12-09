@@ -65,7 +65,7 @@ def process_credit(db: Session, ev: WebhookEventData) -> Transaction | None:
     key = f"salary:{ev.reference}"
     if db.scalar(select(Transaction.id).where(Transaction.idempotency_key == key)):
         return None  # duplicate notification: no second record, no second split
-    txn = Transaction(reference=L.new_reference("SAL"), user_id=user.id, type=S.TX_SALARY_IN, status=S.TX_SUCCESS, amount=ev.amount,
+    txn = Transaction(reference=L.new_reference("SAL"), user_id=user.id, type=S.TX_SALARY_IN, status=S.TX_SUCCESS, amount_kobo=ev.amount,
                       description="Salary received", category="Salary", idempotency_key=key, provider_reference=ev.reference)
     try:
         with db.begin_nested():

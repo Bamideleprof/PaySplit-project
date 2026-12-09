@@ -27,7 +27,7 @@ def dashboard(user: User = Depends(get_customer), db: Session = Depends(get_db))
     wouts = [wallet_out(w, wallet_service.stats(db, w)) for w in wallets]
     rules = split_service.active_rules(db, user.id)
     last_salary = db.scalar(select(Transaction).where(Transaction.user_id == user.id, Transaction.type == "salary_in").order_by(Transaction.id.desc()))
-    base = (last_salary.amount if last_salary else user.expected_salary) or 0
+    base = (last_salary.amount_kobo if last_salary else user.expected_salary) or 0
     configured = sum(requested_amount(base, RuleSpec(r.id, r.priority, 0, r.method, r.value)) for r in rules) if base else 0
     runs = db.scalars(select(SplitRun).where(SplitRun.user_id == user.id).order_by(SplitRun.id.desc()).limit(1)).all()
     months: "OrderedDict[str, dict]" = OrderedDict()
@@ -41,7 +41,7 @@ def dashboard(user: User = Depends(get_customer), db: Session = Depends(get_db))
                                                   Transaction.type.in_(["wallet_allocation", "beneficiary_transfer"]))):
         k = t.created_at.strftime("%Y-%m")
         if k in months:
-            months[k]["wallets" if t.type == "wallet_allocation" else "beneficiaries"] += t.amount
+            months[k]["wallets" if t.type == "wallet_allocation" else "beneficiaries"] += t.amount_kobo
     recent = db.scalars(select(Transaction).where(Transaction.user_id == user.id).order_by(Transaction.id.desc()).limit(5)).all()
     w, b = names(db, recent)
     nxt = salary_service.next_expected_date(user.payday)

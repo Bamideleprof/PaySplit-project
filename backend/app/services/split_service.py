@@ -42,8 +42,8 @@ def preview(db: Session, user: User) -> list[dict]:
     by_id = {r.id: r for r in rules}
     out = []
     for txn in eligible_salary(db, user.id):
-        outcomes, remaining = compute_split(txn.amount, min(txn.amount, L.balance(db, L.salary_code(user.id))), _specs(rules)) if rules else ([], txn.amount)
-        out.append({"salary_transaction_id": txn.id, "reference": txn.reference, "salary_amount": txn.amount, "remaining": remaining,
+        outcomes, remaining = compute_split(txn.amount_kobo, min(txn.amount_kobo, L.balance(db, L.salary_code(user.id))), _specs(rules)) if rules else ([], txn.amount_kobo)
+        out.append({"salary_transaction_id": txn.id, "reference": txn.reference, "salary_amount": txn.amount_kobo, "remaining": remaining,
                     "allocations": [{"rule_name": by_id[o.rule_id].name, "destination": _dest(db, by_id[o.rule_id])[0],
                                      "priority": by_id[o.rule_id].priority, "requested": o.requested, "allocated": o.allocated,
                                      "status": "will_run" if o.executed else "will_skip"} for o in outcomes]})
@@ -60,12 +60,12 @@ def run_for_salary(db: Session, user: User, txn: Transaction, trigger: str, trig
     if not rules:
         raise unprocessable("You have no active split rules.", "no_active_rules")
     L.get_account(db, L.salary_code(user.id), lock=True)
-    available = min(txn.amount, L.balance(db, L.salary_code(user.id)))
-    outcomes, remaining = compute_split(txn.amount, available, _specs(rules))
+    available = min(txn.amount_kobo, L.balance(db, L.salary_code(user.id)))
+    outcomes, remaining = compute_split(txn.amount_kobo, available, _specs(rules))
     by_id = {r.id: r for r in rules}
 
     run = SplitRun(reference=L.new_reference("SR"), user_id=user.id, salary_transaction_id=txn.id, trigger=trigger,
-                   triggered_by=triggered_by, salary_amount=txn.amount, remaining_amount=remaining)
+                   triggered_by=triggered_by, salary_amount=txn.amount_kobo, remaining_amount=remaining)
     try:
         with db.begin_nested():
             db.add(run)
@@ -86,7 +86,7 @@ def run_for_salary(db: Session, user: User, txn: Transaction, trigger: str, trig
             al.reason = S.SKIP_INSUFFICIENT if o.requested > 0 else "Skipped - amount rounds to zero"
             continue
         if rule.dest_type == "wallet":
-            t = Transaction(reference=L.new_reference("WAL"), user_id=user.id, type=S.TX_WALLET_ALLOC, status=S.TX_SUCCESS, amount=o.allocated,
+            t = Transaction(reference=L.new_reference("WAL"), user_id=user.id, type=S.TX_WALLET_ALLOC, status=S.TX_SUCCESS, amount_kobo=o.allocated,
                             description=f"Allocated to {label}", category=category, wallet_id=rule.wallet_id, split_run_id=run.id,
                             allocation_id=al.id, idempotency_key=f"alloc:{run.id}:{rule.id}")
             db.add(t)
@@ -94,7 +94,7 @@ def run_for_salary(db: Session, user: User, txn: Transaction, trigger: str, trig
             L.post(db, t, [(L.salary_code(user.id), "debit", o.allocated), (L.wallet_code(user.id, rule.wallet_id), "credit", o.allocated)])
             al.status, al.transaction_id = S.AL_SUCCESS, t.id
         else:
-            t = Transaction(reference=L.new_reference("TRF"), user_id=user.id, type=S.TX_BENEFICIARY, status=S.TX_PENDING, amount=o.allocated,
+            t = Transaction(reference=L.new_reference("TRF"), user_id=user.id, type=S.TX_BENEFICIARY, status=S.TX_PENDING, amount_kobo=o.allocated,
                             description=f"Transfer to {label}", category=category, beneficiary_id=rule.beneficiary_id, split_run_id=run.id,
                             allocation_id=al.id, idempotency_key=f"alloc:{run.id}:{rule.id}")
             db.add(t)

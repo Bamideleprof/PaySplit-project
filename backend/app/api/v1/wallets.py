@@ -66,6 +66,6 @@ def move(wallet_id: int, body: MoveIn, user: User = Depends(get_customer), db: S
          idempotency_key: str | None = Header(default=None)):
     w = wallet_service.get_owned(db, user, wallet_id)
     txn = wallet_service.move_to_salary(db, user, w, naira_to_kobo(body.amount), idempotency_key or uuid.uuid4().hex)
-    audit_service.log(db, "wallet.move_to_salary", user.id, "wallet", w.id, {"amount": txn.amount})
+    audit_service.log(db, "wallet.move_to_salary", user.id, "wallet", w.id, {"amount": txn.amount_kobo})
     db.commit()
     return txn_out(txn, w.name)

@@ -32,7 +32,7 @@ def _eligibility(db: Session, u: User) -> tuple[bool, str | None]:
 
 
 def _total_paid(db, uid=None) -> int:
-    q = select(func.coalesce(func.sum(Transaction.amount), 0)).where(Transaction.type == "salary_in", Transaction.status == "successful")
+    q = select(func.coalesce(func.sum(Transaction.amount_kobo), 0)).where(Transaction.type == "salary_in", Transaction.status == "successful")
     if uid:
         q = q.where(Transaction.user_id == uid)
     return int(db.scalar(q) or 0)
@@ -49,7 +49,7 @@ def _user_row(db: Session, u: User) -> dict:
 def _salary_row(db: Session, t: Transaction) -> dict:
     u = db.get(User, t.user_id)
     return {"id": t.id, "reference": t.reference, "provider_reference": t.provider_reference, "employee": u.full_name, "email": u.email,
-            "amount": t.amount, "status": t.status, "created_at": t.created_at}
+            "amount": t.amount_kobo, "status": t.status, "created_at": t.created_at}
 
 
 @router.get("/overview")

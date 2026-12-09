@@ -24,7 +24,7 @@ def balance(db: Session, wallet: Wallet) -> int:
 
 
 def _sum(db: Session, wallet_id: int, type_: str) -> int:
-    return int(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+    return int(db.scalar(select(func.coalesce(func.sum(Transaction.amount_kobo), 0)).where(
         Transaction.wallet_id == wallet_id, Transaction.type == type_, Transaction.status == S.TX_SUCCESS)) or 0)
 
 
@@ -62,7 +62,7 @@ def move_to_salary(db: Session, user: User, wallet: Wallet, amount: int, key: st
         return existing  # duplicate request: never move the funds twice
     if amount > balance(db, wallet):
         raise bad_request("That is more than the available balance in this wallet.", "insufficient_funds")
-    txn = Transaction(reference=L.new_reference("MOV"), user_id=user.id, type=S.TX_WALLET_BACK, status=S.TX_SUCCESS, amount=amount,
+    txn = Transaction(reference=L.new_reference("MOV"), user_id=user.id, type=S.TX_WALLET_BACK, status=S.TX_SUCCESS, amount_kobo=amount,
                       description=f"Moved from {wallet.name} to salary account", category=wallet.category, wallet_id=wallet.id,
                       idempotency_key=idem)
     try:

@@ -16,7 +16,7 @@ class Transaction(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     type: Mapped[str] = mapped_column(String(25), index=True)
     status: Mapped[str] = mapped_column(String(12), default="pending", index=True)
-    amount: Mapped[int] = mapped_column(BigInteger)
+    amount_kobo: Mapped[int] = mapped_column(BigInteger)
     description: Mapped[str] = mapped_column(String(255))
     category: Mapped[str | None] = mapped_column(String(30))
     wallet_id: Mapped[int | None] = mapped_column(Integer, index=True)

@@ -25,8 +25,8 @@ def build_brief_setup(env, h):
 
 
 def ledger_balanced(db):
-    d = db.scalar(select(func.coalesce(func.sum(LedgerEntry.amount), 0)).where(LedgerEntry.direction == "debit"))
-    c = db.scalar(select(func.coalesce(func.sum(LedgerEntry.amount), 0)).where(LedgerEntry.direction == "credit"))
+    d = db.scalar(select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0)).where(LedgerEntry.direction == "debit"))
+    c = db.scalar(select(func.coalesce(func.sum(LedgerEntry.amount_kobo), 0)).where(LedgerEntry.direction == "credit"))
     return d == c
 
 
@@ -103,7 +103,7 @@ def test_network_error_retries_with_same_reference_and_never_double_pays(env, db
     ref = pending[0].provider_reference
     transfer_service.execute(db, pending[0].id)  # retry: asks the provider first, then re-sends with the SAME reference
     db.commit()
-    assert env.pay.sent.get(ref) == pending[0].amount
+    assert env.pay.sent.get(ref) == pending[0].amount_kobo
     assert sorted(env.pay.sent.values()) == [50_000 * K, 100_000 * K]
     assert db.get(Transaction, pending[0].id).status == "successful"
     transfer_service.execute(db, pending[0].id)  # replaying a finished transfer does nothing
