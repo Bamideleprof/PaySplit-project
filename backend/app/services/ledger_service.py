@@ -1,0 +1,82 @@
+"""Double-entry posting and derived balances. Entries are only ever inserted."""
+import uuid
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.domain.ledger_rules import Line, validate_journal
+from app.models import LedgerAccount, LedgerEntry, Transaction
+
+POOL = "SYSTEM:PROVIDER_POOL"
+CLEARING = "SYSTEM:PAYOUT_CLEARING"
+FEES = "SYSTEM:FEES"
+
+
+class InsufficientFunds(Exception):
+    pass
+
+
+def salary_code(user_id: int) -> str:
+    return f"USER:{user_id}:SALARY"
+
+
+def wallet_code(user_id: int, wallet_id: int) -> str:
+    return f"USER:{user_id}:WALLET:{wallet_id}"
+
+
+def get_account(db: Session, code: str, lock: bool = False) -> LedgerAccount:
+    q = select(LedgerAccount).where(LedgerAccount.code == code)
+    if lock:
+        q = q.with_for_update()
+    acct = db.scalar(q)
+    if acct:
+        return acct
+    parts = code.split(":")
+    kind = "system" if parts[0] == "SYSTEM" else ("wallet" if len(parts) == 4 else "salary")
+    try:
+        with db.begin_nested():
+            acct = LedgerAccount(
+                code=code, kind=kind,
+                user_id=int(parts[1]) if parts[0] == "USER" else None,
+                wallet_id=int(parts[3]) if len(parts) == 4 else None,
+            )
+            db.add(acct)
+            db.flush()
+    except IntegrityError:
+        acct = db.scalar(select(LedgerAccount).where(LedgerAccount.code == code))
+    return acct
+
+
+def balance(db: Session, code: str) -> int:
+    """User accounts hold the user's money (credits - debits). The provider pool is an asset (debits - credits)."""
+    acct = db.scalar(select(LedgerAccount).where(LedgerAccount.code == code))
+    if not acct:
+        return 0
+    rows = dict(db.execute(
+        select(LedgerEntry.direction, func.coalesce(func.sum(LedgerEntry.amount), 0))
+        .where(LedgerEntry.account_id == acct.id).group_by(LedgerEntry.direction)
+    ).all())
+    debits, credits = int(rows.get("debit", 0)), int(rows.get("credit", 0))
+    return debits - credits if code == POOL else credits - debits
+
+
+def post(db: Session, txn: Transaction, lines: list[Line]) -> None:
+    """Posts one balanced journal under `txn`. Debiting a user account can never overdraw it."""
+    validate_journal(lines)
+    accounts = {}
+    for code, _, _ in sorted(lines, key=lambda l: l[0]):  # sorted: consistent lock order
+        accounts[code] = get_account(db, code, lock=True)
+    net: dict[str, int] = {}
+    for code, direction, amount in lines:
+        net[code] = net.get(code, 0) + (amount if direction == "credit" else -amount)
+    for code, delta in net.items():
+        if not code.startswith("SYSTEM:") and delta < 0 and balance(db, code) + delta < 0:
+            raise InsufficientFunds(f"Insufficient funds in {code}")
+    for code, direction, amount in lines:
+        db.add(LedgerEntry(transaction_id=txn.id, account_id=accounts[code].id, direction=direction, amount=amount))
+    db.flush()
+
+
+def new_reference(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12].upper()}"

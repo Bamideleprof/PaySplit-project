@@ -1,0 +1,73 @@
+"""Beneficiary payouts. The same provider reference is used on every retry; uncertain outcomes are
+checked with the provider BEFORE anything is re-sent, so a beneficiary can never be paid twice."""
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.domain import statuses as S
+from app.models import Beneficiary, SplitAllocation, SplitRun, Transaction, User
+from app.providers import registry
+from app.providers.base import ProviderError
+from app.services import ledger_service as L
+from app.services import notification_service, split_service
+
+
+def _sync_allocation(db: Session, txn: Transaction, status: str, reason: str | None = None) -> None:
+    al = db.get(SplitAllocation, txn.allocation_id) if txn.allocation_id else None
+    if al:
+        al.status = status
+        al.reason = reason
+        run = db.get(SplitRun, al.run_id)
+        split_service.refresh_run(db, run)
+
+
+def settle(db: Session, txn: Transaction) -> None:
+    if txn.status != S.TX_PENDING:
+        return  # finalised states never regress
+    txn.status, txn.completed_at = S.TX_SUCCESS, datetime.now(timezone.utc)
+    L.post(db, txn, [(L.CLEARING, "debit", txn.amount), (L.POOL, "credit", txn.amount)])
+    _sync_allocation(db, txn, S.AL_SUCCESS)
+    user = db.get(User, txn.user_id)
+    notification_service.notify(db, user, "transfer_success", "Transfer sent", f"{txn.description}: NGN {txn.amount / 100:,.2f} ({txn.reference}).")
+
+
+def fail(db: Session, txn: Transaction, reason: str, reversed_: bool = False) -> None:
+    user = db.get(User, txn.user_id)
+    if txn.status == S.TX_PENDING:
+        txn.status, txn.failure_reason, txn.completed_at = S.TX_FAILED, reason[:255], datetime.now(timezone.utc)
+        L.post(db, txn, [(L.CLEARING, "debit", txn.amount), (L.salary_code(txn.user_id), "credit", txn.amount)])  # release
+        _sync_allocation(db, txn, S.AL_FAILED, reason[:255])
+    elif txn.status == S.TX_SUCCESS and reversed_:
+        txn.status, txn.failure_reason = S.TX_REVERSED, "Reversed by the bank"
+        L.post(db, txn, [(L.POOL, "debit", txn.amount), (L.salary_code(txn.user_id), "credit", txn.amount)])
+    else:
+        return
+    notification_service.notify(db, user, "transfer_failed", "Transfer failed",
+                                f"{txn.description} (NGN {txn.amount / 100:,.2f}) did not go through. The money is back in your salary account.",
+                                mandatory=True)
+
+
+def execute(db: Session, txn_id: int) -> None:
+    txn = db.scalar(select(Transaction).where(Transaction.id == txn_id).with_for_update())
+    if not txn or txn.status != S.TX_PENDING:
+        return
+    provider = registry.get_payment_provider()
+    ref = txn.provider_reference
+    if txn.attempts > 0:  # a previous attempt may have reached the provider: ask first
+        r = provider.verify_transfer(ref)  # ProviderUnavailable propagates, job retries later
+        if r.status == "success":
+            return settle(db, txn)
+        if r.status == "failed":
+            return fail(db, txn, r.reason or "Transfer failed")
+        if r.status == "pending":
+            return  # wait for the webhook or the next reconciliation
+    txn.attempts += 1
+    db.commit()  # count the attempt before the network call
+    bene = db.get(Beneficiary, txn.beneficiary_id)
+    try:
+        r = provider.initiate_transfer(bene.provider_recipient_code, txn.amount, ref, f"PaySplit {txn.reference}")
+    except ProviderError as exc:
+        return fail(db, txn, str(exc))
+    if r.status == "success":
+        settle(db, txn)
