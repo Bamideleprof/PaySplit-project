@@ -1,6 +1,7 @@
 import logging
 import time
 
+from sqlalchemy.exc import IntegrityError
 from app.db.session import SessionLocal
 from app.models import User, WebhookEvent
 from app.providers import registry
@@ -73,5 +74,8 @@ HANDLERS = {
 
 def schedule_periodic() -> None:
     with SessionLocal() as db:
-        queue.enqueue(db, "reconcile", {}, unique_key=f"reconcile:{int(time.time() // 300)}")
-        db.commit()
+        try:
+            queue.enqueue(db, "reconcile", {}, unique_key=f"reconcile:{int(time.time() // 300)}")
+            db.commit()
+        except IntegrityError:
+            db.rollback() # Job already exists for this window, safe to ignore

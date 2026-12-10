@@ -11,7 +11,7 @@ export function Modal({ open, onClose, title, subtitle, children, wide }: { open
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/50 p-4 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`relative my-8 w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-hidden rounded-3xl bg-white shadow-2xl`}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`relative my-8 w-full text-ink ${wide ? "max-w-2xl" : "max-w-md"} overflow-hidden rounded-3xl bg-white shadow-2xl`}>
         <div className="bg-gradient-to-b from-brand-soft to-white px-6 pb-2 pt-6 text-center">
           <button onClick={onClose} aria-label="Close" className="absolute right-4 top-4 rounded-full p-1.5 text-ink-faint hover:bg-slate-100">✕</button>
           <h2 className="text-xl font-semibold">{title}</h2>

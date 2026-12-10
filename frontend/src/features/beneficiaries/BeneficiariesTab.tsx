@@ -5,6 +5,7 @@ import { deleteBeneficiary, listBeneficiaries } from "../../api/beneficiaries";
 import { errMsg } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { DataTable, type Column } from "../../components/ui/DataTable";
+import { Modal } from "../../components/ui/Modal"; // Ensure this path is correct
 import { toast } from "../../store/toastStore";
 import type { Beneficiary } from "../../types";
 import { RuleFormModal } from "../rules/RuleFormModal";
@@ -17,8 +18,23 @@ export function BeneficiariesTab({ addOpen, setAddOpen }: { addOpen: boolean; se
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [ruleFor, setRuleFor] = useState<number | null>(null);
-  const del = useMutation({ mutationFn: (id: number) => deleteBeneficiary(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ["beneficiaries"] }); toast.ok("Beneficiary removed"); }, onError: (e) => toast.err(errMsg(e)) });
+  const [deleteTarget, setDeleteTarget] = useState<Beneficiary | null>(null);
+
+  const del = useMutation({ 
+    mutationFn: (id: number) => deleteBeneficiary(id), 
+    onSuccess: () => { 
+      qc.invalidateQueries({ queryKey: ["beneficiaries"] }); 
+      toast.ok("Beneficiary removed"); 
+      setDeleteTarget(null); 
+    }, 
+    onError: (e) => { 
+      toast.err(errMsg(e)); 
+      setDeleteTarget(null); 
+    } 
+  });
+
   const rows = (q.data ?? []).filter((b) => b.name.toLowerCase().includes(search.toLowerCase()) && (filter === "all" || (filter === "active" ? b.rule?.status === "active" : b.rule?.status === "paused")));
+  
   const cols: Column<Beneficiary>[] = [
     { header: "Recipient / Entity", cell: (b) => b.name },
     { header: "Bank Name", cell: (b) => b.bank_name },
@@ -28,9 +44,10 @@ export function BeneficiariesTab({ addOpen, setAddOpen }: { addOpen: boolean; se
     { header: "Action", className: "text-right", cell: (b) => (
       <span className="flex justify-end gap-2" onClick={(e) => e.stopPropagation()}>
         <button aria-label={`View ${b.name}`} onClick={() => nav(`/destinations/beneficiaries/${b.id}`)}>👁</button>
-        <button aria-label={`Remove ${b.name}`} className="text-red-500" onClick={() => confirm(`Remove ${b.name}? Past transfers stay on record.`) && del.mutate(b.id)}>🗑</button>
+        <button aria-label={`Remove ${b.name}`} className="text-red-500 hover:text-red-700" onClick={() => setDeleteTarget(b)}>🗑</button>
       </span>) },
   ];
+
   return (
     <div className="panel">
       <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
@@ -44,8 +61,32 @@ export function BeneficiariesTab({ addOpen, setAddOpen }: { addOpen: boolean; se
         <DataTable columns={cols} rows={rows} rowKey={(b) => b.id} loading={q.isLoading} error={q.isError ? errMsg(q.error) : null} onRetry={() => q.refetch()} onRowClick={(b) => nav(`/destinations/beneficiaries/${b.id}`)}
           empty={{ title: "No beneficiaries saved", text: "Save the people and businesses you pay regularly, then add a rule to pay them automatically.", action: <Button onClick={() => setAddOpen(true)}>+ Add beneficiary</Button> }} />
       </div>
+      
       <AddBeneficiaryModal open={addOpen} onClose={() => setAddOpen(false)} onDone={(b, rule) => rule && setRuleFor(b.id)} />
       {ruleFor && <RuleFormModal open onClose={() => setRuleFor(null)} beneficiaryId={ruleFor} onDone={() => undefined} />}
+
+      {/* --- NEW CUSTOM DELETE MODAL --- */}
+      <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title="Remove Beneficiary">
+        <div className="p-2">
+          <h3 className="text-lg font-bold text-slate-900 mb-2">Remove Beneficiary</h3>
+          <p className="text-slate-600 mb-6">
+            Are you sure you want to remove <span className="font-semibold text-slate-900">{deleteTarget?.name}</span>? Past transfers stay on record.
+          </p>
+          <div className="flex justify-end gap-3">
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button 
+              className="bg-red-600 hover:bg-red-700 text-white" 
+              onClick={() => deleteTarget && del.mutate(deleteTarget.id)}
+              disabled={del.isPending}
+            >
+              {del.isPending ? "Removing..." : "Remove"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+      {/* ------------------------------- */}
     </div>
   );
 }

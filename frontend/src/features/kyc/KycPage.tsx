@@ -101,7 +101,7 @@ export default function KycPage() {
           {step === 2 && (
             <div className="space-y-3">
               <div><h2 className="text-xl font-semibold">Biometric Liveness Verification</h2><p className="text-sm text-ink-soft">Ensure you are in good lighting. Look directly into the camera frame.</p></div>
-              {!idNumber && <Input label={`Re-enter your ${q.data?.id_type?.toUpperCase() ?? "ID"} to match your selfie`} inputMode="numeric" maxLength={11} value={idNumber} onChange={(e) => setIdNumber(e.target.value.replace(/\D/g, ""))} hint="We never keep the full number." />}
+              <Input label={`Re-enter your ${q.data?.id_type?.toUpperCase() ?? "ID"} to match your selfie`} inputMode="numeric" maxLength={11} value={idNumber} onChange={(e) => setIdNumber(e.target.value.replace(/\D/g, ""))} hint="We never keep the full number." />
               {err && <p role="alert" className="text-sm text-red-600">{err}</p>}
               {idNumber.length === 11 && <LivenessCamera busy={busy} onCapture={(b64) => run(async () => { const r = await submitLiveness(idNumber, b64); if (r.status === "approved") setApproved(true); })} />}
             </div>
