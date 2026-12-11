@@ -29,16 +29,17 @@ def get_salary(user: User = Depends(get_customer), db: Session = Depends(get_db)
 
 @router.put("/income")
 def set_income(body: IncomeIn, user: User = Depends(get_customer), db: Session = Depends(get_db)):
-    if body.employer is not None:
-        user.employer = body.employer.strip() or None
-    if body.monthly_salary is not None:
-        user.expected_salary = naira_to_kobo(body.monthly_salary)
-    if body.payday is not None:
+    """A field that is left out stays as it was. A field sent as null (or empty) is cleared."""
+    sent = body.model_fields_set
+    if "employer" in sent:
+        user.employer = (body.employer or "").strip() or None
+    if "monthly_salary" in sent:
+        user.expected_salary = naira_to_kobo(body.monthly_salary) if body.monthly_salary else None
+    if "payday" in sent:
         user.payday = body.payday
     db.commit()
     return {"employer": user.employer, "expected_salary": user.expected_salary, "payday": user.payday,
             "next_expected_date": salary_service.next_expected_date(user.payday)}
-
 
 @router.post("/account")
 def ensure_account(user: User = Depends(get_customer), db: Session = Depends(get_db)):

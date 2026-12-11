@@ -40,7 +40,7 @@ export default function SettingsPage() {
   useEffect(() => { if (me.data) setF({ first_name: me.data.first_name, last_name: me.data.last_name, phone: me.data.phone ?? "" }); }, [me.data]);
   useEffect(() => { if (salary.data) setInc({ employer: salary.data.employer ?? "", salary: salary.data.expected_salary ? String(salary.data.expected_salary / 100) : "", payday: String(salary.data.payday ?? "") }); }, [salary.data]);
   const save = useMutation({ mutationFn: () => updateMe(f), onSuccess: () => { qc.invalidateQueries({ queryKey: ["me"] }); toast.ok("Profile updated"); }, onError: (e) => toast.err(errMsg(e)) });
-  const saveInc = useMutation({ mutationFn: () => saveIncome({ employer: inc.employer, monthly_salary: inc.salary ? parseNaira(inc.salary) : undefined, payday: inc.payday ? Number(inc.payday) : undefined }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["salary"] }); qc.invalidateQueries({ queryKey: ["dashboard"] }); toast.ok("Salary details updated"); }, onError: (e) => toast.err(errMsg(e)) });
+  const saveInc = useMutation({ mutationFn: () => saveIncome({ employer: inc.employer, monthly_salary: inc.salary ? parseNaira(inc.salary) : null, payday: inc.payday ? Number(inc.payday) : null }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["salary"] }); qc.invalidateQueries({ queryKey: ["dashboard"] }); toast.ok("Salary details updated"); }, onError: (e) => toast.err(errMsg(e)) });
   const prefs = useMutation({ mutationFn: (p: Record<string, boolean>) => updateMe({ notification_prefs: p }), onSuccess: () => qc.invalidateQueries({ queryKey: ["me"] }), onError: (e) => toast.err(errMsg(e)) });
   const m = me.data;
   const on = (k: string) => m?.notification_prefs?.[k] ?? k !== "sms";
