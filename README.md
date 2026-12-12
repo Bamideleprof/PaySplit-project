@@ -8,11 +8,13 @@
 *   **API Docs (Swagger):** [https://paysplit-project-63sy.onrender.com/docs](https://paysplit-project-63sy.onrender.com/docs)
 *   **Database:** Serverless PostgreSQL (Neon)
 
+### Project Defense Video Demo
+PASTE_YOUR_LINK_HERE: [click here to watch the project demo](https://drive.google.com/file/d/1NxoKNYRHqmwHZVg7O_qB7PojswSZlWwv/view?usp=sharing)
+
 ### 🔐 Demo Credentials
 To test the Admin functionality, log in at `/admin/login`:
 *   **Email:** `admin@paysplit.app`
 *   **Password:** `change-me`
-
 ---
 
 ## 🛠️ Technology Stack
