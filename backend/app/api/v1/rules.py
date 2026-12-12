@@ -17,9 +17,9 @@ router = APIRouter(prefix="/rules", tags=["rules"])
 def _label(db, r: Rule) -> str:
     if r.dest_type == "wallet":
         w = db.get(Wallet, r.wallet_id)
-        return f"{w.name} (wallet)"
+        return f"{w.name} (wallet)" + (" - REMOVED" if w.archived else "")
     b = db.get(Beneficiary, r.beneficiary_id)
-    return f"{b.name} ({b.bank_name})"
+    return f"{b.name} ({b.bank_name})" + (" - REMOVED" if b.removed else "")
 
 
 def _month_alloc(db, r: Rule) -> int:

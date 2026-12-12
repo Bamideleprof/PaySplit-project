@@ -22,7 +22,19 @@ def eligible_salary(db: Session, user_id: int) -> list[Transaction]:
 
 
 def active_rules(db: Session, user_id: int) -> list[Rule]:
-    return list(db.scalars(select(Rule).where(Rule.user_id == user_id, Rule.status == S.RULE_ACTIVE).order_by(Rule.id)))
+    """Active rules whose destination still exists. A rule pointing at a removed beneficiary or an archived wallet is ignored."""
+    rules = db.scalars(select(Rule).where(Rule.user_id == user_id, Rule.status == S.RULE_ACTIVE).order_by(Rule.id))
+    keep = []
+    for r in rules:
+        if r.dest_type == "wallet":
+            w = db.get(Wallet, r.wallet_id)
+            ok = bool(w and not w.archived)
+        else:
+            b = db.get(Beneficiary, r.beneficiary_id)
+            ok = bool(b and not b.removed)
+        if ok:
+            keep.append(r)
+    return keep
 
 
 def _specs(rules: list[Rule]) -> list[RuleSpec]:

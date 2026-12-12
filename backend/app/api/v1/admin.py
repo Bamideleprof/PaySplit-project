@@ -15,7 +15,7 @@ from app.schemas.split import run_out
 from app.schemas.transaction import txn_out
 from app.schemas.user import salary_account_out, user_out
 from app.schemas.wallet import wallet_out
-from app.services import audit_service, kyc_service, wallet_service
+from app.services import audit_service, kyc_service, split_service, wallet_service
 from app.services import ledger_service as L
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -125,7 +125,7 @@ def payin_info(uid: int, admin: User = Depends(get_current_admin), db: Session =
     u = _customer(db, uid)
     ok, why = _eligibility(db, u)
     acct = db.scalar(select(SalaryAccount).where(SalaryAccount.user_id == uid))
-    rules = db.scalars(select(Rule).where(Rule.user_id == uid, Rule.status == "active").order_by(Rule.priority, Rule.id)).all()
+    rules = sorted(split_service.active_rules(db, uid), key=lambda r: (r.priority, r.id))
     return {"eligible": ok, "reason": why, "user": {"id": u.id, "name": u.full_name},
             "account": salary_account_out(acct) if acct and ok else None, "demo_bank_url": DEMO_BANK_URL,
             "rules": [{"name": r.name, "dest_type": r.dest_type, "method": r.method, "value": r.value, "priority": r.priority} for r in rules],
