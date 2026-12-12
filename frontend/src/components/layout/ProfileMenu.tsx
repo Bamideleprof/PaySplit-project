@@ -15,7 +15,15 @@ export function ProfileMenu({ admin }: { admin?: boolean }) {
   const logout = useAuth((s) => s.logout);
   const me = useQuery({ queryKey: ["me"], queryFn: getMe });
   const acct = me.data?.salary_account;
-  const out = () => { logout(); nav(admin ? "/admin/login" : "/"); };
+
+  // Fixed logout function
+  const out = () => { 
+    setConfirm(false); // Close the modal
+    setOpen(false);    // Close the dropdown
+    logout();          // Clear the JWT token
+    nav(admin ? "/admin/login" : "/", { replace: true }); // Redirect to landing page
+  };
+
   return (
     <div className="relative">
       <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}
@@ -44,7 +52,10 @@ export function ProfileMenu({ admin }: { admin?: boolean }) {
         </div>
       )}
       <Modal open={confirm} onClose={() => setConfirm(false)} title="Sign out of PaySplit?" subtitle="You'll need to sign in again to access your account.">
-        <div className="grid grid-cols-2 gap-2"><Button variant="outline" onClick={() => setConfirm(false)}>Cancel</Button><Button onClick={out}>Sign out</Button></div>
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
+          <Button onClick={out}>Sign out</Button>
+        </div>
       </Modal>
     </div>
   );
