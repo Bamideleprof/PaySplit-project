@@ -34,6 +34,17 @@ To test the Admin functionality, log in at `/admin/login`:
 
 ---
 
+### Payment Integration Status
+
+PaySplit integrates with Paystack for payment processing and salary-account provisioning.
+
+During testing, the Paystack API successfully supported customer lookup, but Dedicated NUBAN provisioning was unavailable for the current business account because additional business verification is required.
+
+The salary processing workflow has been developed, including salary transaction recording, ledger updates, automatic wallet allocation, and webhook-based confirmation. These application workflows can be tested using the project's simulated payment provider.
+
+Dedicated virtual account provisioning and end-to-end bank-transfer confirmation remain subject to payment-provider access. Monnify is being considered as an alternative provider for the next development phase.
+
+---
 ## 💻 Local Setup & Installation
 
 ### 1. Prerequisites
