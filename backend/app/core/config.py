@@ -6,6 +6,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     database_url: str = "postgresql+psycopg2://paysplit:paysplit@localhost:5432/paysplit"
+    direct_database_url: str | None = None
     jwt_secret: str = "change-me"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 60 * 12
@@ -30,8 +31,8 @@ class Settings(BaseSettings):
     email_from: str = "PaySplit <onboarding@resend.dev>"
     sentry_dsn: str = ""
 
-    admin_seed_email: str = "admin@paysplit.app"
-    admin_seed_password: str = "ChangeMe123!"
+    admin_seed_email: str = ""
+    admin_seed_password: str = ""
 
     otp_ttl_minutes: int = 10
     otp_max_attempts: int = 5
