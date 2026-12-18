@@ -1,23 +1,40 @@
 import { create } from "zustand";
+import { queryClient } from "../queryClient";
+import { roleOfToken, type UserRole } from "../utils/jwt";
 
 const KEY = "paysplit_token";
-const roleOf = (t: string | null): "user" | "admin" | null => {
-  if (!t) return null;
-  try { return JSON.parse(atob(t.split(".")[1])).role ?? "user"; } catch { return null; }
-};
 const initial = localStorage.getItem(KEY) ?? sessionStorage.getItem(KEY);
 
 interface AuthState {
-  token: string | null; role: "user" | "admin" | null;
-  setToken: (t: string, remember?: boolean) => void; logout: () => void;
+  token: string | null;
+  role: UserRole | null;
+  setToken: (t: string, remember?: boolean) => void;
+  logout: () => void;
 }
 
 export const useAuth = create<AuthState>((set) => ({
-  token: initial, role: roleOf(initial),
+  token: initial,
+  role: roleOfToken(initial),
+
   setToken: (t, remember = true) => {
-    localStorage.removeItem(KEY); sessionStorage.removeItem(KEY);
+    // Remove cached data belonging to the previous session.
+    queryClient.clear();
+
+    localStorage.removeItem(KEY);
+    sessionStorage.removeItem(KEY);
+
     (remember ? localStorage : sessionStorage).setItem(KEY, t);
-    set({ token: t, role: roleOf(t) });
+
+    set({ token: t, role: roleOfToken(t) });
   },
-  logout: () => { localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); set({ token: null, role: null }); },
+
+  logout: () => {
+    // Prevent another account from seeing this account's cached data.
+    queryClient.clear();
+
+    localStorage.removeItem(KEY);
+    sessionStorage.removeItem(KEY);
+
+    set({ token: null, role: null });
+  },
 }));

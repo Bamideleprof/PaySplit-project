@@ -28,14 +28,38 @@ def onboard(env, email="ada@example.com", approve=True) -> dict:
 
 
 def webhook(env, event: str, data: dict):
-    body = json.dumps({"event": event, "data": data}).encode()
-    sig = hmac.new(b"sk_test_x", body, hashlib.sha512).hexdigest()
-    return env.client.post("/v1/webhooks/paystack", content=body, headers={"x-paystack-signature": sig})
+    """Post a Paystack webhook event with a valid test signature."""
+    payload = {"event": event, "data": data}
+    body = json.dumps(payload).encode()
+
+    from app.core.config import settings
+    sig = hmac.new(
+        settings.paystack_secret_key.encode(),
+        body,
+        hashlib.sha512,
+    ).hexdigest()
+
+    return env.client.post(
+        "/v1/webhooks/paystack",
+        content=body,
+        headers={"x-paystack-signature": sig},
+    )
+
 
 
 def pay_in(env, amount_kobo: int, reference: str | None = None, account="1029384756"):
     ref = reference or uuid.uuid4().hex[:10]
-    r = webhook(env, "charge.success", {"id": abs(hash(ref)) % 10**9, "reference": ref, "amount": amount_kobo, "channel": "dedicated_nuban",
-                                       "authorization": {"receiver_bank_account_number": account}, "customer": {"customer_code": "CUS_1"}})
+    r = webhook(env, "charge.success", {
+        "id": ref,
+        "reference": ref,
+        "amount": amount_kobo,
+        "status": "success",
+        "currency": "NGN",
+        "channel": "dedicated_nuban",
+        "authorization": {
+            "receiver_bank_account_number": account,
+        },
+        "customer": {"customer_code": "CUS_1"},
+    })
     env.drain()
     return r

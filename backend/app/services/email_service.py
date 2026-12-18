@@ -1,4 +1,5 @@
 import logging
+from email.utils import parseaddr
 
 import httpx
 
@@ -6,18 +7,59 @@ from app.core.config import settings
 
 log = logging.getLogger("paysplit.email")
 
+BREVO_EMAIL_URL = "https://api.brevo.com/v3/smtp/email"
+
 
 def send_email(to: str, subject: str, html: str) -> None:
-    """Sends through Resend. With no key configured (local dev only) the message is logged instead."""
-    if not settings.resend_api_key:
+    """Send an HTML email through the Brevo transactional email API."""
+
+    required_settings = {
+        "BREVO_API_KEY": settings.brevo_api_key,
+        "EMAIL_FROM": settings.email_from,
+    }
+
+    missing = [
+        name for name, value in required_settings.items()
+        if not value or not value.strip()
+    ]
+
+    if missing:
         if settings.app_env == "production":
-            raise RuntimeError("RESEND_API_KEY is not set")
-        log.info("EMAIL (dev, not sent) to=%s subject=%s body=%s", to, subject, html)
+            raise RuntimeError(
+                "Email configuration is incomplete: " + ", ".join(missing)
+            )
+
+        log.info(
+            "EMAIL (development, not sent) to=%s subject=%s",
+            to,
+            subject,
+        )
         return
-    resp = httpx.post(
-        "https://api.resend.com/emails",
-        headers={"Authorization": f"Bearer {settings.resend_api_key}"},
-        json={"from": settings.email_from, "to": [to], "subject": subject, "html": html},
-        timeout=20,
+
+    sender_name, sender_address = parseaddr(settings.email_from)
+
+    if not sender_address or "@" not in sender_address:
+        raise ValueError("EMAIL_FROM must contain a valid sender address")
+
+    payload = {
+        "sender": {
+            "name": sender_name or "PaySplit",
+            "email": sender_address,
+        },
+        "to": [{"email": to}],
+        "subject": subject,
+        "htmlContent": html,
+    }
+
+    response = httpx.post(
+        BREVO_EMAIL_URL,
+        headers={
+            "accept": "application/json",
+            "api-key": settings.brevo_api_key,
+            "content-type": "application/json",
+        },
+        json=payload,
+        timeout=20.0,
     )
-    resp.raise_for_status()
+
+    response.raise_for_status()

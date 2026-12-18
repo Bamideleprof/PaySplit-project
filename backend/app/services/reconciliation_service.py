@@ -1,4 +1,7 @@
-"""Compares our records with the provider's. Stuck transfers are resolved; mismatches are flagged, never silently fixed."""
+
+"""Compares our records with the provider's. Reconciliation verifies outcomes;
+it never initiates a new transfer.
+"""
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -17,20 +20,90 @@ def reconcile(db: Session) -> dict:
     provider = registry.get_payment_provider()
     now = datetime.now(timezone.utc)
     resolved = mismatches = 0
-    stuck = db.scalars(select(Transaction.id).where(
-        Transaction.type == S.TX_BENEFICIARY, Transaction.status == S.TX_PENDING,
-        Transaction.created_at < now - timedelta(minutes=5)).limit(50)).all()
-    for tid in stuck:
-        transfer_service.execute(db, tid)
-        resolved += 1
-    recent = db.scalars(select(Transaction).where(
-        Transaction.type == S.TX_BENEFICIARY, Transaction.status == S.TX_SUCCESS,
-        Transaction.completed_at > now - timedelta(hours=24)).limit(20)).all()
-    for t in recent:
-        r = provider.verify_transfer(t.provider_reference)
-        if r.status in ("failed", "not_found"):
+    salary_webhooks_requeued = 0
+
+    # Only inspect old pending transfers that have actually been attempted.
+    stuck_ids = db.scalars(
+        select(Transaction.id)
+        .where(
+            Transaction.type == S.TX_BENEFICIARY,
+            Transaction.status == S.TX_PENDING,
+            Transaction.attempts > 0,
+            Transaction.created_at < now - timedelta(minutes=5),
+        )
+        .order_by(Transaction.created_at)
+        .limit(50)
+    ).all()
+
+    for tid in stuck_ids:
+        txn = db.scalar(
+            select(Transaction)
+            .where(
+                Transaction.id == tid,
+                Transaction.status == S.TX_PENDING,
+            )
+            .with_for_update(skip_locked=True)
+        )
+        if not txn or not txn.provider_reference:
+            continue
+
+        result = provider.verify_transfer(txn.provider_reference)
+
+        if result.status == "success":
+            transfer_service.settle(db, txn)
+            resolved += 1
+
+        elif result.status == "failed":
+            transfer_service.fail(
+                db,
+                txn,
+                result.reason or "Provider confirmed transfer failure",
+            )
+            resolved += 1
+
+        # "pending" and "not_found" are deliberately left untouched.
+        # The normal transfer job owns any retry or re-send.
+
+    # Verify recent successful transfers for discrepancies.
+    recent = db.scalars(
+        select(Transaction)
+        .where(
+            Transaction.type == S.TX_BENEFICIARY,
+            Transaction.status == S.TX_SUCCESS,
+            Transaction.completed_at > now - timedelta(hours=24),
+        )
+        .order_by(Transaction.completed_at.desc())
+        .limit(20)
+    ).all()
+
+    for txn in recent:
+        if not txn.provider_reference:
+            continue
+
+        result = provider.verify_transfer(txn.provider_reference)
+
+        if result.status in ("failed", "not_found"):
             mismatches += 1
-            audit_service.log(db, "reconciliation.mismatch", None, "transaction", t.id,
-                              {"ours": t.status, "provider": r.status, "reference": t.reference})
-            log.error("reconciliation mismatch for %s: provider says %s", t.reference, r.status)
-    return {"resolved": resolved, "mismatches": mismatches}
+            audit_service.log(
+                db,
+                "reconciliation.mismatch",
+                None,
+                "transaction",
+                txn.id,
+                {
+                    "ours": txn.status,
+                    "provider": result.status,
+                    "reference": txn.reference,
+                },
+            )
+            log.error(
+                "reconciliation mismatch for %s: provider says %s",
+                txn.reference,
+                result.status,
+            )
+
+    return {
+        "resolved": resolved,
+        "mismatches": mismatches,
+        "salary_webhooks_requeued": salary_webhooks_requeued,
+    }

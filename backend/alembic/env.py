@@ -8,13 +8,35 @@ from app.db.base import Base
 target_metadata = Base.metadata
 
 
+def run_migrations_offline() -> None:
+    database_url = settings.direct_database_url or settings.database_url
+
+    context.configure(
+        url=database_url,
+        target_metadata=target_metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+    )
+
+    with context.begin_transaction():
+        context.run_migrations()
+
+
 def run_migrations_online() -> None:
     database_url = settings.direct_database_url or settings.database_url
     engine = create_engine(database_url)
+
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+        )
+
         with context.begin_transaction():
             context.run_migrations()
 
 
-run_migrations_online()
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()

@@ -1,9 +1,10 @@
 import logging
 import time
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from app.db.session import SessionLocal
-from app.models import User, WebhookEvent
+from app.models import SalaryAccount, User, WebhookEvent
 from app.providers import registry
 from app.services import email_service, reconciliation_service, salary_service, split_service, transfer_service
 from app.workers import queue
@@ -21,36 +22,109 @@ def t_provision(db, p):
         salary_service.provision(db, user)
 
 
+
 def t_handle_webhook(db, p):
     row = db.get(WebhookEvent, p["event_row_id"])
+
     if not row or row.processed:
         return
-    if row.provider == "didit":
-        from app.services import kyc_service
-        kyc_service.apply_hosted_result(db, registry.get_hosted_provider().parse_webhook(row.payload))
-        row.processed = True
-        return
-    ev = registry.get_payment_provider().parse_webhook(row.payload)
+
     try:
+        # Handle Didit KYC webhooks
+        if row.provider == "didit":
+            from app.services import kyc_service
+
+            ev = registry.get_hosted_provider().parse_webhook(row.payload)
+            kyc_service.apply_hosted_result(db, ev)
+
+            row.processed = True
+            row.error = None
+            return
+
+        # Never reinterpret queued events from a different payment provider.
+        if row.provider != "paystack":
+            raise ValueError(
+                f"Unsupported payment webhook provider: {row.provider}"
+            )
+
+        ev = registry.get_payment_provider().parse_webhook(row.payload)
+
         if ev.kind == "salary_credit":
-            salary_service.process_credit(db, ev)
-        elif ev.kind in ("account_assigned", "account_failed"):
-            salary_service.apply_assignment(db, ev)
-        elif ev.kind in ("transfer_success", "transfer_failed", "transfer_reversed"):
-            from sqlalchemy import select
+            data = row.payload.get("data") or {}
+            if data.get("status") != "success":
+                raise ValueError("Salary credit webhook is not successful")
+            if str(data.get("currency", "")).upper() != "NGN":
+                raise ValueError("Salary credit webhook currency is not NGN")
+
+            account_user_id = db.scalar(
+                select(SalaryAccount.user_id).where(
+                    SalaryAccount.account_number == ev.account_number
+                )
+            )
+
+            if account_user_id is None:
+                salary_service.process_credit(db, ev)
+            else:
+                with salary_service.salary_user_lock(db, account_user_id):
+                    salary_service.process_credit(db, ev)
+                    row.processed = True
+                    row.error = None
+                    db.commit()
+                return
+
+        elif ev.kind in (
+            "transfer_success",
+            "transfer_failed",
+            "transfer_reversed",
+        ):
             from app.models import Transaction
-            txn = db.scalar(select(Transaction).where(Transaction.provider_reference == ev.reference).with_for_update())
-            if txn:
-                if ev.kind == "transfer_success":
-                    transfer_service.settle(db, txn)
-                else:
-                    transfer_service.fail(db, txn, ev.reason or "Transfer failed", reversed_=ev.kind == "transfer_reversed")
-        row.processed, row.error = True, None
-    except Exception as exc:  # keep the error on the event row for inspection, then let the job retry
+
+            if not ev.reference:
+                raise ValueError(
+                    "Transfer webhook has no provider reference"
+                )
+
+            txn = db.scalar(
+                select(Transaction)
+                .where(Transaction.provider_reference == ev.reference)
+                .with_for_update()
+            )
+
+            if not txn:
+                raise ValueError(
+                    f"No transaction found for transfer {ev.reference}"
+                )
+
+            if ev.amount != txn.amount_kobo:
+                raise ValueError(
+                    f"Transfer amount mismatch for {ev.reference}: "
+                    f"expected {txn.amount_kobo}, received {ev.amount}"
+                )
+
+            if ev.kind == "transfer_success":
+                transfer_service.settle(db, txn)
+            else:
+                transfer_service.fail(
+                    db,
+                    txn,
+                    ev.reason or "Transfer failed",
+                    reversed_=ev.kind == "transfer_reversed",
+                )
+
+        # Mark successfully handled or intentionally ignored events
+        row.processed = True
+        row.error = None
+
+    except Exception as exc:
+        # Preserve the event error while allowing the job to retry
         db.rollback()
+
         row = db.get(WebhookEvent, p["event_row_id"])
-        row.error = str(exc)[:500]
-        db.commit()
+
+        if row:
+            row.error = str(exc)[:500]
+            db.commit()
+
         raise
 
 

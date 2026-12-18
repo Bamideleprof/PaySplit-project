@@ -1,3 +1,4 @@
+from app.models.admin_payin import AdminPayin
 from app.models.audit_log import AuditLog
 from app.models.beneficiary import Beneficiary
 from app.models.job import Job
@@ -15,6 +16,21 @@ from app.models.wallet import Wallet
 from app.models.webhook_event import WebhookEvent
 
 __all__ = [
-    "AuditLog", "Beneficiary", "Job", "KycRecord", "LedgerAccount", "LedgerEntry", "Notification", "OtpCode",
-    "Rule", "SalaryAccount", "SplitAllocation", "SplitRun", "Transaction", "User", "Wallet", "WebhookEvent",
+    "AdminPayin",
+    "AuditLog",
+    "Beneficiary",
+    "Job",
+    "KycRecord",
+    "LedgerAccount",
+    "LedgerEntry",
+    "Notification",
+    "OtpCode",
+    "Rule",
+    "SalaryAccount",
+    "SplitAllocation",
+    "SplitRun",
+    "Transaction",
+    "User",
+    "Wallet",
+    "WebhookEvent",
 ]

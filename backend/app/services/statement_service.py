@@ -1,5 +1,6 @@
 import csv
 import io
+from xml.sax.saxutils import escape
 from datetime import datetime
 
 from reportlab.lib import colors
@@ -35,7 +36,7 @@ def statement_pdf(user_name: str, period: str, txns) -> bytes:
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0b1b2b")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                                ("FONTSIZE", (0, 0), (-1, -1), 8), ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
                                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f7fb")])]))
-    doc.build([Paragraph("PaySplit account statement", styles["Title"]), Paragraph(f"{user_name} | {period}", styles["Normal"]),
+    doc.build([Paragraph("PaySplit account statement", styles["Title"]), Paragraph(f"{escape(user_name)} | {escape(period)}", styles["Normal"]),
                Paragraph(f"Salary received: {format_naira(money_in)} | Sent and allocated: {format_naira(money_out)}", styles["Normal"]),
                Spacer(1, 12), table])
     return buf.getvalue()

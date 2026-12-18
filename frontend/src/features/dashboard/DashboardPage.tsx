@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { listNotifications } from "../../api/notifications";
 import { download, errMsg } from "../../api/client";
@@ -20,19 +20,25 @@ import { SetupWizard } from "../onboarding/SetupWizard";
 import { RunNowModal } from "../rules/RunNowModal";
 import { WalletCard } from "../wallets/WalletCard";
 import { CreateWalletModal } from "../wallets/CreateWalletModal";
-import { CashFlowChart } from "./CashFlowChart";
 import { RecentActivity } from "./RecentActivity";
 import { SalaryPartitionRing } from "./SalaryPartitionRing";
 
+const CashFlowChart = lazy(() =>
+  import("./CashFlowChart").then(({ CashFlowChart }) => ({
+    default: CashFlowChart,
+  }))
+);
+
 export default function DashboardPage() {
   const q = useQuery({ queryKey: ["dashboard"], queryFn: getDashboard, refetchInterval: 20000 });
-  const notes = useQuery({ queryKey: ["notifications"], queryFn: listNotifications });
+  const notes = useQuery({ queryKey: ["notifications"], queryFn: listNotifications, refetchInterval: 20000 });
   const [params, setParams] = useSearchParams();
   const nav = useNavigate();
   const [wizard, setWizard] = useState(false);
   const [run, setRun] = useState(false);
   const [wallet, setWallet] = useState(false);
   const [hide, setHide] = useState(false);
+  const [accountRetrying, setAccountRetrying] = useState(false);
   useEffect(() => { if (params.get("setup")) { setWizard(true); params.delete("setup"); setParams(params, { replace: true }); } }, [params, setParams]);
 
   if (q.isLoading) return <div className="space-y-4 py-6"><Skeleton className="h-40" /><div className="grid gap-4 md:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-28" />)}</div><Skeleton className="h-72" /></div>;
@@ -60,7 +66,7 @@ export default function DashboardPage() {
         <div className="card p-4"><p className="text-xs text-ink-soft">Salary Account Balance</p>
           <p className="mt-1 flex items-center gap-2 font-display text-3xl font-semibold">{hide ? "₦••••••" : formatNaira(d.salary_balance)}<button aria-label={hide ? "Show balance" : "Hide balance"} className="text-base text-ink-faint" onClick={() => setHide(!hide)}>{hide ? "🙈" : "👁"}</button></p>
           {acct?.account_number ? <p className="mt-1 text-xs text-ink-faint">{acct.bank_name} · <button className="text-brand" onClick={async () => (await copy(acct.account_number!)) && toast.ok("Account number copied")}>{acct.account_number} ⧉</button></p>
-            : approved ? <p className="mt-1 text-xs text-ink-faint">Salary account {acct?.status === "pending" ? "is being created…" : "not created yet."} <button className="text-brand" onClick={() => ensureAccount().then(() => q.refetch()).catch((e) => toast.err(errMsg(e)))}>Retry</button></p>
+            : approved ? <div className="mt-2 space-y-2 text-xs"><p className="text-ink-faint">Your dedicated salary account is still being set up. You can retry the account setup below.</p><Button className="!px-3 !py-1.5 text-xs" loading={accountRetrying} onClick={async () => { setAccountRetrying(true); try { await ensureAccount(); await q.refetch(); toast.ok("Salary account setup updated."); } catch (e) { toast.err(errMsg(e)); } finally { setAccountRetrying(false); } }}>Retry account setup</Button></div>
               : <p className="mt-1 text-xs text-ink-faint">Complete KYC to get your dedicated account number.</p>}</div>
         <StatCard title="Split Allocation" value={formatNaira(d.split_allocation.amount)} sub={<>{d.split_allocation.rules} active rule{d.split_allocation.rules === 1 ? "" : "s"} · <span className="text-emerald-600">{d.split_allocation.pct_of_salary}% of salary</span></>} onClick={() => nav("/rules")} />
         <StatCard title="Total in Wallets" value={formatNaira(d.total_in_wallets)} sub={`${d.wallet_count} wallets · ${d.target_wallets} with targets`} onClick={() => nav("/destinations")} />
@@ -68,7 +74,17 @@ export default function DashboardPage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
-        <section className="card p-4"><div className="flex items-center justify-between"><div><h2 className="font-semibold">Salary Allocation &amp; Split Cash Flow</h2><p className="text-xs text-ink-faint">Last 9 months</p></div></div><div className="mt-3"><CashFlowChart data={d.cashflow} /></div></section>
+        <section className="card p-4"><div className="flex items-center justify-between"><div><h2 className="font-semibold">Salary Allocation &amp; Split Cash Flow</h2><p className="text-xs text-ink-faint">Last 9 months</p></div></div><div className="mt-3"><Suspense
+            fallback={
+              <div
+                className="h-64 animate-pulse rounded-xl bg-slate-100"
+                role="status"
+                aria-label="Loading cash flow chart"
+              />
+            }
+          >
+            <CashFlowChart data={d.cashflow} />
+          </Suspense></div></section>
         <section className="card p-4"><div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">Salary Partition</h2><Link to="/rules" className="text-xs text-brand">See rules ›</Link></div>
           <SalaryPartitionRing wallets={lr?.to_wallets ?? 0} beneficiaries={lr?.to_beneficiaries ?? 0} remaining={lr ? lr.remaining : d.salary_balance} />
           {lr && <p className="mt-3 flex items-center justify-between text-xs text-ink-faint">Latest split <StatusBadge status={lr.status} /></p>}</section>

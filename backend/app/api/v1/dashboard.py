@@ -49,7 +49,7 @@ def dashboard(user: User = Depends(get_customer), db: Session = Depends(get_db))
     steps = {"signup": True, "kyc": user.kyc_status == "approved",
              "setup": bool(user.payday and wallets and rules)}
     return {
-        "user": {"first_name": user.first_name, "kyc_status": user.kyc_status},
+        "user": {"first_name": user.first_name, "kyc_status": user.kyc_status, "country": user.country},
         "salary_account": salary_account_out(acct) if acct else None,
         "salary_balance": L.balance(db, L.salary_code(user.id)),
         "split_allocation": {"amount": configured, "pct_of_salary": round(configured * 100 / base) if base else 0, "rules": len(rules)},

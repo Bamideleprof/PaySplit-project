@@ -5,9 +5,14 @@ venv/
 .env
 *.db
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 node_modules/
 dist/
 .DS_Store
-*.db
 *.sqlite
 test.db
+
+# Local database and migration recovery backups
+backups/
+/alembic_version

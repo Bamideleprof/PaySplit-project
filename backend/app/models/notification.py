@@ -11,6 +11,7 @@ class Notification(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    dedupe_key: Mapped[str | None] = mapped_column(String(150), unique=True, nullable=True)
     kind: Mapped[str] = mapped_column(String(30))
     title: Mapped[str] = mapped_column(String(150))
     body: Mapped[str] = mapped_column(String(500))

@@ -21,7 +21,7 @@ export interface Txn {
   id: number; reference: string; type: string; status: string; amount: number; direction: "in" | "out"; signed_amount: number;
   description: string; category: string | null; wallet_id: number | null; wallet_name: string | null; beneficiary_id: number | null;
   beneficiary_name: string | null; split_run_id: number | null; provider_reference: string | null; failure_reason: string | null;
-  created_at: string; completed_at: string | null;
+  provider_status: string | null; created_at: string; completed_at: string | null;
 }
 export interface Page<T> { items: T[]; total: number; page: number; page_size: number }
 export interface Allocation {
@@ -34,7 +34,7 @@ export interface Run {
 }
 export interface Preview { reference: string; salary_amount: number; remaining: number; allocations: { rule_name: string; destination: string; priority: number; requested: number; allocated: number; status: string }[] }
 export interface Dashboard {
-  user: { first_name: string; kyc_status: Kyc }; salary_account: SalaryAccount | null; salary_balance: number;
+  user: { first_name: string; kyc_status: Kyc; country: string | null }; salary_account: SalaryAccount | null; salary_balance: number;
   split_allocation: { amount: number; pct_of_salary: number; rules: number }; total_in_wallets: number; wallet_count: number; target_wallets: number;
   next_expected_date: string | null; fund_status: "received" | "awaited"; unsplit_count: number; latest_run: Run | null;
   cashflow: { month: string; wallets: number; beneficiaries: number }[]; wallets: Wallet[]; recent: Txn[];

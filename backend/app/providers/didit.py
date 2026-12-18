@@ -50,12 +50,16 @@ class DiditProvider:
         if not secret or not sig:
             return False
         ts = headers.get("x-timestamp")
-        if ts:  # reject stale (replayed) deliveries
-            try:
-                if abs(time.time() - int(ts)) > self.TOLERANCE_SECONDS:
-                    return False
-            except ValueError:
-                return False
+        if not ts:
+            return False
+
+        try:
+            timestamp = int(ts)
+        except (TypeError, ValueError):
+            return False
+
+        if abs(time.time() - timestamp) > self.TOLERANCE_SECONDS:
+            return False
         try:
             body = canonical_json(json.loads(raw_body))
         except ValueError:
@@ -65,7 +69,33 @@ class DiditProvider:
 
     def parse_webhook(self, payload: dict) -> HostedResult:
         raw_status = str(payload.get("status", "")).lower()
-        status = {"approved": "approved", "declined": "declined", "in review": "in_review",
-                  "abandoned": "abandoned", "expired": "abandoned"}.get(raw_status, "other")
+        status = {
+            "approved": "approved",
+            "declined": "declined",
+            "in review": "in_review",
+            "abandoned": "abandoned",
+            "expired": "expired",
+            "kyc expired": "kyc_expired",
+            "kyc_expired": "kyc_expired",
+            "kyc-expired": "kyc_expired",
+        }.get(raw_status, "other")
         sid = str(payload.get("session_id", ""))
-        return HostedResult(sid, str(payload.get("vendor_data", "")), status, str(payload.get("event_id") or f"didit:{sid}:{raw_status}"))
+        explicit_event_id = payload.get("event_id")
+        if explicit_event_id:
+            event_id = str(explicit_event_id)
+        else:
+            webhook_type = str(payload.get("webhook_type", ""))
+            if sid and raw_status and webhook_type:
+                identity = canonical_json([sid, raw_status, webhook_type])
+            else:
+                identity = canonical_json(payload)
+
+            fingerprint = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            event_id = f"didit:{fingerprint}"
+
+        return HostedResult(
+            sid,
+            str(payload.get("vendor_data", "")),
+            status,
+            event_id,
+        )

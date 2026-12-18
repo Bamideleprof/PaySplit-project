@@ -16,4 +16,5 @@ class SalaryAccount(Base):
     account_name: Mapped[str | None] = mapped_column(String(255))
     bank_name: Mapped[str | None] = mapped_column(String(100))
     provider_customer_code: Mapped[str | None] = mapped_column(String(100), index=True)
+    dedicated_account_requested: Mapped[bool] = mapped_column(default=False, server_default="false", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

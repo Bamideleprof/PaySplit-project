@@ -77,5 +77,9 @@ def move_to_salary(db: Session, user: User, wallet: Wallet, amount: int, key: st
         raise bad_request("That is more than the available balance in this wallet.", "insufficient_funds")
     from datetime import datetime, timezone
     txn.completed_at = datetime.now(timezone.utc)
-    notification_service.notify(db, user, "wallet_move", "Moved to salary account", f"NGN {amount / 100:,.2f} moved from {wallet.name}.", email=False)
+    notification_service.notify(
+        db, user, "wallet_move", "Money moved to salary account",
+        f"NGN {amount / 100:,.2f} was debited from your {wallet.name} wallet and credited to your salary account. Reference: {txn.reference}.",
+        dedupe_key=f"wallet_move:{txn.id}",
+    )
     return txn

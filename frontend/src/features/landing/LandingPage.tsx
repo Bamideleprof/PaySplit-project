@@ -22,7 +22,7 @@ export default function LandingPage() {
           <Button onClick={() => setMode("register")}>Get Started →</Button>
         </div>
       </header>
-      <main className="mx-auto grid max-w-6xl items-center gap-10 px-4 pb-20 pt-10 lg:grid-cols-2">
+      <main id="main" className="mx-auto grid max-w-6xl items-center gap-10 px-4 pb-20 pt-10 lg:grid-cols-2">
         <div>
           <h1 className="text-4xl font-medium leading-tight sm:text-6xl">We automate salary partitions that ignite financial clarity.</h1>
           <p className="mt-5 max-w-md text-white/70">Your salary lands in one dedicated account. PaySplit splits it into wallets and transfers to the people who matter, exactly as you set the rules.</p>

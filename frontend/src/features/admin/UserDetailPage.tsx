@@ -32,6 +32,7 @@ export default function UserDetailPage() {
     { header: "Reference", cell: (t) => <span className="font-mono text-xs">{t.reference}</span> }, { header: "Destination", cell: (t) => t.description },
     { header: "Category", cell: (t) => (t.category ? <span className="chip">{t.category}</span> : "-") }, { header: "Date", cell: (t) => <span className="text-xs">{fmtDateTime(t.created_at)}</span> },
     { header: "Status", cell: (t) => <StatusBadge status={t.status} /> }, { header: "Amount", cell: (t) => formatSigned(t.signed_amount), className: "text-right" },
+    { header: "Payout Authorization", cell: (t) => t.type === "beneficiary_transfer" && t.status === "pending" ? <span className="text-xs text-ink-faint">{t.provider_status ?? "Waiting for provider"}</span> : "-" },
   ];
   const rc: Column<Rule>[] = [
     { header: "Rule Name", cell: (r) => r.name }, { header: "Destination", cell: (r) => r.destination }, { header: "Method", cell: (r) => ruleValueLabel(r.method, r.value) },
@@ -52,7 +53,28 @@ export default function UserDetailPage() {
       </div>
       <div className="card p-3">
         <div className="mb-2 inline-flex flex-wrap rounded-lg bg-slate-100 p-1 text-xs" role="tablist">{TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`rounded-md px-3 py-1 ${tab === t ? "bg-white shadow" : ""}`}>{t}</button>)}</div>
-        {tab === "Transactions" && <DataTable columns={tx} rows={d.transactions} rowKey={(t) => t.id} empty={{ title: "No financial activity yet" }} />}
+        {tab === "Transactions" && <>
+          <h3 className="p-2 font-semibold">Customer Transactions</h3>
+          <DataTable columns={tx} rows={d.transactions} rowKey={(t) => t.id} empty={{ title: "No financial activity yet" }} />
+          <div className="mt-6 border-t border-slate-200 pt-4">
+            <h3 className="px-2 font-semibold">Internal Accounting — Settlements</h3>
+            <p className="px-2 pb-2 text-xs text-ink-faint">
+              Internal ledger movements only. These are not additional customer debits.
+            </p>
+            <DataTable
+              columns={[
+                { header: "Reference", cell: (t: Txn) => <span className="font-mono text-xs">{t.reference}</span> },
+                { header: "Description", cell: (t: Txn) => t.description },
+                { header: "Date", cell: (t: Txn) => <span className="text-xs">{fmtDateTime(t.created_at)}</span> },
+                { header: "Status", cell: (t: Txn) => <StatusBadge status={t.status} /> },
+                { header: "Settlement Amount", cell: (t: Txn) => formatNaira(t.amount), className: "text-right" },
+              ]}
+              rows={d.internal_transactions}
+              rowKey={(t) => t.id}
+              empty={{ title: "No internal settlements" }}
+            />
+          </div>
+        </>}
         {tab === "Split" && <><h3 className="p-2 font-semibold">Split rules</h3><DataTable columns={rc} rows={d.rules} rowKey={(r) => r.id} empty={{ title: "No split rules" }} />
           <h3 className="p-2 pt-4 font-semibold">Executions</h3>
           {d.runs.length ? <ul className="divide-y divide-slate-100">{d.runs.map((r) => <li key={r.id}><button className="flex w-full items-center justify-between px-3 py-2 text-left text-sm" onClick={() => setOpenRun(openRun === r.id ? null : r.id)}><span>{r.reference} · {fmtDateTime(r.created_at)} · {formatNaira(r.salary_amount)}</span><StatusBadge status={r.status} /></button>{openRun === r.id && <SplitRunDetail id={r.id} />}</li>)}</ul> : <p className="px-3 pb-3 text-sm text-ink-soft">No executions yet.</p>}</>}

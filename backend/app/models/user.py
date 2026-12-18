@@ -17,6 +17,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(10), default="user")  # user | admin
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    token_version: Mapped[int] = mapped_column(Integer,default=0,server_default="0",nullable=False,)
     country: Mapped[str | None] = mapped_column(String(60))
     phone: Mapped[str | None] = mapped_column(String(30))
     kyc_status: Mapped[str] = mapped_column(String(30), default="not_started")

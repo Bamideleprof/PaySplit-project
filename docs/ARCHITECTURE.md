@@ -3,21 +3,21 @@
 ## 1. Principles
 - **Money**: integer kobo everywhere. No floats. Currency explicit (NGN).
 - **Ledger**: double-entry, append-only. Balances are derived from entries, never stored or edited.
-- **Provider-agnostic core**: `domain/`, `services/` and the ledger never import a vendor SDK. They call ports in `providers/base.py`. Adapters (`paystack.py`, `dojah.py`) sit behind `providers/registry.py` (the region router).
+- **Provider-agnostic core**: `domain/`, `services/` and the ledger never import a vendor SDK. They call ports in `providers/base.py`. The active Paystack payment adapter and the Dojah/Didit verification adapters sit behind `providers/registry.py`.
 - **Backend is the gatekeeper**: KYC, ownership and admin checks live in `api/deps.py`, never only in the UI.
 - **Everything retry-safe**: unique references on credits, runs, transfers, webhook events and jobs.
 
 ## 2. Stack
-React + TypeScript (Vite, Tailwind, TanStack Query, Recharts, Zustand) | FastAPI (sync SQLAlchemy 2) | PostgreSQL | Postgres-backed job queue (`jobs` table, `FOR UPDATE SKIP LOCKED`, no Redis, so it deploys on free hosts) | Paystack (payments, test mode) | Dojah (Nigeria BVN/NIN + selfie, sandbox) | Didit (international ID + liveness, hosted flow + webhook) | Resend (email) | Sentry (errors).
+React + TypeScript (Vite, Tailwind, TanStack Query, Recharts, Zustand) | FastAPI (sync SQLAlchemy 2) | PostgreSQL | Postgres-backed job queue (`jobs` table, `FOR UPDATE SKIP LOCKED`) | Paystack (active payment integration; live verification pending) | Dojah (Nigeria BVN/NIN identity verification) | Didit (hosted international identity verification + webhook) | Brevo (Transactional Email API over HTTPS) | Sentry (errors).
 
 ## 3. Money flow
-1. Admin or sandbox pays into the user's Paystack dedicated virtual account.
-2. `POST /v1/webhooks/paystack`: verify HMAC signature, store `webhook_events` row (unique event id), enqueue a job, return 200 fast.
-3. Job `process_salary_credit`: user must be KYC-approved. Record the credit journal. Create one `split_run` (unique per salary reference, so no double run).
-4. `split_engine` (pure) computes per-rule outcomes. `split_service` applies them.
-5. Wallet allocation: ledger journal only (internal).
-6. Beneficiary payout: reserve funds to payout-clearing, call Paystack Transfer with the transfer's idempotency reference, wait for the `transfer.*` webhook, then settle or release.
-7. Notifications (in-app + email) and a receipt per success. Remainder stays in the salary account.
+1. A salary payment is made to the user's Paystack dedicated NUBAN account.
+2. `POST /v1/webhooks/paystack`: verify the `x-paystack-signature` header, store the `webhook_events` row with its provider-scoped event identity, enqueue processing and return promptly.
+3. A successful `charge.success` event with channel `dedicated_nuban` is handled by the worker. The user must be KYC-approved before the salary credit is recorded.
+4. Record the salary credit journal and create one `split_run` per salary transaction.
+5. `split_engine` (pure) computes per-rule outcomes. `split_service` applies them.
+6. Wallet allocation is an internal ledger journal. Beneficiary payouts reserve funds in payout-clearing, use the transaction's stable provider reference, and are settled or reversed after Paystack transfer outcome confirmation.
+7. Notifications (in-app + email) and a receipt are created for successful business events. Remainder stays in the user's salary balance.
 
 ## 4. Split semantics (from the PRD)
 - Percent rules use the original confirmed salary as the base.
@@ -30,23 +30,23 @@ React + TypeScript (Vite, Tailwind, TanStack Query, Recharts, Zustand) | FastAPI
 ## 5. Ledger accounts
 | Account | Purpose |
 |---|---|
-| `SYSTEM:PROVIDER_POOL` | Our pooled Paystack balance |
+| `SYSTEM:PROVIDER_POOL` | Provider-side settlement/clearing account represented in the internal ledger |
 | `USER:<id>:SALARY` | A user's salary account |
 | `USER:<id>:WALLET:<wid>` | One per wallet |
 | `SYSTEM:PAYOUT_CLEARING` | Funds committed to in-flight beneficiary transfers |
 | `SYSTEM:FEES` | Provider fees |
 
 Journals (each balanced, debits = credits):
-- Salary in: provider pool to user salary.
+- Salary in: provider clearing account to user salary.
 - Wallet allocation: salary to wallet.
 - Move back: wallet to salary (ledger only, no provider call).
-- Payout start: salary to payout clearing. Success: clearing to provider pool. Failure or reversal: clearing back to salary (a new journal, never an edit).
+- Payout start: salary to payout clearing. Success: clearing to provider settlement account. Failure or reversal: clearing back to salary (a new journal, never an edit).
 
 ## 6. KYC gate
 Statuses: not_started, in_progress, pending_review, action_required, approved, rejected, reverification_required. Only `approved` unlocks: activating rules, receiving salary splits, beneficiary transfers, move-to-salary, run now. Draft config is allowed before approval. BVN/NIN are never stored in full (last 4 digits + provider reference only).
 
 ## 7. Jobs
-`workers/queue.py` (enqueue, claim), `runner.py` (loop, run with `python -m app.workers.runner`), `tasks.py` (process_salary_credit, execute_transfer, send_email, notify), `scheduler.py` (reconciliation sweep, stuck-transfer retry, "salary awaited" checks). Unique `jobs.unique_key` prevents duplicates.
+`workers/queue.py` (enqueue, claim), `runner.py` (loop, run with `python -m app.workers.runner`), `tasks.py` (process_salary_credit, execute_transfer, send_email, notify), `scheduler.py` (reconciliation sweep, stuck-transfer retry, "salary awaited" checks). Unique `jobs.unique_key` prevents duplicate queue entries. Notification email jobs are keyed to their notification row; repeatable business events should supply stable notification dedupe keys. External email delivery is at-least-once if a worker crashes after the provider accepts a message but before the job is marked complete.
 
 ## 8. Security and ops
 JWT access tokens, bcrypt, rate limits on auth/OTP, hashed OTPs with expiry and attempt caps, audit log for sensitive actions, masked PII, secrets in env only, structured JSON logs, Sentry, `/v1/health`, OpenAPI at `/docs`.
@@ -56,7 +56,7 @@ JWT access tokens, bcrypt, rate limits on auth/OTP, hashed OTPs with expiry and 
 2. models + migration + ledger_service
 3. auth, email OTP, KYC gate
 4. wallets, beneficiaries, rules
-5. Paystack adapter, webhooks, jobs, split_service, transfers
+5. Payment-provider adapter (currently Paystack), webhooks, jobs, split_service, transfers
 6. Dojah adapter
 7. Frontend (match Figma)
 8. Admin app + pay-in
@@ -312,9 +312,11 @@ paysplit/
 │   ├── tailwind.config.js
 │   ├── tsconfig.json
 │   └── vite.config.ts
+├── backend/
+│   └── scripts/
+│       └── seed_admin.py
 ├── scripts/
-│   ├── dev_tunnel.sh
-│   └── seed_admin.py
+│   └── dev_tunnel.sh
 ├── .gitignore
 ├── README.md
 └── docker-compose.yml

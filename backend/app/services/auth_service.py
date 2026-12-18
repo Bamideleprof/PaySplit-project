@@ -1,3 +1,4 @@
+import hmac
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -14,8 +15,14 @@ PASSWORD_RE = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,128}$")
 
 
 def check_password_strength(pw: str) -> None:
+    if len(pw.encode("utf-8")) > 72:
+        raise unprocessable("Password cannot exceed 72 UTF-8 bytes.")
+
     if not PASSWORD_RE.match(pw):
-        raise unprocessable("Password must be 8+ characters with an uppercase letter, a lowercase letter and a number.")
+        raise unprocessable(
+            "Password must be 8+ characters with an uppercase letter, "
+            "a lowercase letter and a number."
+        )
 
 
 def _now() -> datetime:
@@ -26,16 +33,66 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+
 def issue_otp(db: Session, user: User, purpose: str) -> None:
-    last = db.scalar(select(OtpCode).where(OtpCode.user_id == user.id, OtpCode.purpose == purpose).order_by(OtpCode.id.desc()).limit(1))
-    if last and _now() - _aware(last.created_at) < timedelta(seconds=45):
-        raise AppError(429, "Please wait a few seconds before requesting another code.", "rate_limited")
+    last = db.scalar(
+        select(OtpCode)
+        .where(
+            OtpCode.user_id == user.id,
+            OtpCode.purpose == purpose,
+        )
+        .order_by(OtpCode.id.desc())
+        .limit(1)
+    )
+
+    if last and _now() - _aware(last.created_at) < timedelta(seconds=60):
+        raise AppError(
+            429,
+            "Please wait a few seconds before requesting another code.",
+            "rate_limited",
+        )
+
+    # Invalidate every previously issued, unused OTP for this purpose.
+    previous_codes = db.scalars(
+        select(OtpCode).where(
+            OtpCode.user_id == user.id,
+            OtpCode.purpose == purpose,
+            OtpCode.used.is_(False),
+        )
+    ).all()
+
+    for previous_code in previous_codes:
+        previous_code.used = True
+
     code = new_otp()
-    db.add(OtpCode(user_id=user.id, purpose=purpose, code_hash=hash_otp(code),
-                   expires_at=_now() + timedelta(minutes=settings.otp_ttl_minutes)))
-    subject = "Verify your PaySplit email" if purpose == "email_verify" else "Reset your PaySplit password"
-    queue.enqueue(db, "send_email", {"to": user.email, "subject": subject,
-                                     "html": f"<p>Your PaySplit code is <b>{code}</b>. It expires in {settings.otp_ttl_minutes} minutes.</p>"})
+
+    otp = OtpCode(
+        user_id=user.id,
+        purpose=purpose,
+        code_hash=hash_otp(code),
+        expires_at=_now() + timedelta(minutes=settings.otp_ttl_minutes),
+    )
+    db.add(otp)
+    db.flush()
+
+    subject = {
+        "email_verify": "Verify your PaySplit email",
+        "password_reset": "Reset your PaySplit password",
+    }.get(purpose, "Your PaySplit security code")
+
+    queue.enqueue(
+        db,
+        "send_email",
+        {
+            "to": user.email,
+            "subject": subject,
+            "html": (
+                f"<p>Your PaySplit code is <b>{code}</b>. "
+                f"It expires in {settings.otp_ttl_minutes} minutes.</p>"
+            ),
+        },
+        unique_key=f"otp-email:{otp.id}",
+    )
 
 
 def check_otp(db: Session, user: User, purpose: str, code: str) -> None:
@@ -46,7 +103,10 @@ def check_otp(db: Session, user: User, purpose: str, code: str) -> None:
     if otp.attempts >= settings.otp_max_attempts:
         raise AppError(429, "Too many wrong attempts. Request a new code.", "too_many_attempts")
     otp.attempts += 1
-    if otp.code_hash != hash_otp(code.strip()):
+    if not hmac.compare_digest(
+        otp.code_hash,
+        hash_otp(code.strip()),
+    ):
         db.commit()
         raise bad_request("That code is incorrect.", "invalid_code")
     otp.used = True
@@ -77,7 +137,7 @@ def verify_email(db: Session, email: str, code: str) -> str:
         raise bad_request("That code is invalid or has expired. Request a new one.", "invalid_code")
     check_otp(db, user, "email_verify", code)
     user.email_verified = True
-    return create_access_token(user.id, user.role)
+    return create_access_token(user.id, user.role, user.token_version)
 
 
 def resend(db: Session, email: str) -> None:
@@ -92,7 +152,7 @@ def login(db: Session, email: str, password: str, admin: bool = False) -> str:
         raise AppError(401, "Email or password is incorrect.", "bad_credentials")
     if not user.email_verified:
         raise AppError(403, "Verify your email to continue.", "email_not_verified")
-    return create_access_token(user.id, user.role)
+    return create_access_token(user.id, user.role, user.token_version)
 
 
 def forgot_password(db: Session, email: str) -> None:
@@ -107,10 +167,11 @@ def forgot_password(db: Session, email: str) -> None:
 def reset_password(db: Session, email: str, code: str, new_password: str) -> None:
     check_password_strength(new_password)
     user = db.scalar(select(User).where(User.email == email.lower().strip()))
-    if not user:
+    if not user or not user.is_active:
         raise bad_request("That code is invalid or has expired.", "invalid_code")
     check_otp(db, user, "password_reset", code)
     user.password_hash = hash_password(new_password)
+    user.token_version += 1
 
 
 def change_password(db: Session, user: User, current: str, new: str) -> None:
@@ -118,3 +179,4 @@ def change_password(db: Session, user: User, current: str, new: str) -> None:
         raise bad_request("Current password is incorrect.", "bad_credentials")
     check_password_strength(new)
     user.password_hash = hash_password(new)
+    user.token_version += 1

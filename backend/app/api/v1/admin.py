@@ -1,13 +1,15 @@
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_admin
 from app.api.v1.transactions import names
 from app.core.exceptions import bad_request, conflict, not_found
+from app.core.rate_limiter import rate_limit
 from app.db.session import get_db
 from app.domain.money import naira_to_kobo
-from app.models import AuditLog, Beneficiary, KycRecord, Rule, SalaryAccount, SplitRun, Transaction, User, Wallet
+from app.models import AdminPayin, AuditLog, Beneficiary, KycRecord, Rule, SalaryAccount, SplitRun, Transaction, User, Wallet
 from app.schemas.admin import AdminProfileIn
 from app.schemas.beneficiary import beneficiary_out
 from app.schemas.rule import rule_out
@@ -15,11 +17,10 @@ from app.schemas.split import run_out
 from app.schemas.transaction import txn_out
 from app.schemas.user import salary_account_out, user_out
 from app.schemas.wallet import wallet_out
-from app.services import audit_service, kyc_service, split_service, wallet_service
+from app.services import audit_service, kyc_service, salary_service, split_service, wallet_service
 from app.services import ledger_service as L
 
 router = APIRouter(prefix="/admin", tags=["admin"])
-DEMO_BANK_URL = "https://demobank.paystackintegrations.com/"
 
 
 def _eligibility(db: Session, u: User) -> tuple[bool, str | None]:
@@ -61,7 +62,12 @@ def overview(admin: User = Depends(get_current_admin), db: Session = Depends(get
     recent_pay = db.scalars(select(Transaction).where(Transaction.type == "salary_in").order_by(Transaction.id.desc()).limit(7)).all()
     return {"total_users": len(users), "verified_users": verified, "unverified_users": len(users) - verified, "pending_verification": pending,
             "verification_rate": round(100 * verified / len(users)) if users else 0, "total_salary_paid": _total_paid(db),
-            "paid_employees": db.scalar(select(func.count(func.distinct(Transaction.user_id))).where(Transaction.type == "salary_in")) or 0,
+            "paid_employees": db.scalar(
+                select(func.count(func.distinct(Transaction.user_id))).where(
+                    Transaction.type == "salary_in",
+                    Transaction.status == "successful",
+                )
+            ) or 0,
             "recent_users": [_user_row(db, u) for u in recent_users], "recent_salary": [_salary_row(db, t) for t in recent_pay]}
 
 
@@ -95,10 +101,21 @@ def user_detail(uid: int, request: Request, admin: User = Depends(get_current_ad
     wallets = db.scalars(select(Wallet).where(Wallet.user_id == uid, Wallet.archived.is_(False))).all()
     benes = db.scalars(select(Beneficiary).where(Beneficiary.user_id == uid, Beneficiary.removed.is_(False))).all()
     rules = db.scalars(select(Rule).where(Rule.user_id == uid).order_by(Rule.priority, Rule.id)).all()
-    txns = db.scalars(select(Transaction).where(Transaction.user_id == uid).order_by(Transaction.id.desc()).limit(50)).all()
+    txns = db.scalars(
+        select(Transaction)
+        .where(Transaction.user_id == uid, Transaction.type != "settlement")
+        .order_by(Transaction.id.desc())
+        .limit(50)
+    ).all()
+    internal_txns = db.scalars(
+        select(Transaction)
+        .where(Transaction.user_id == uid, Transaction.type == "settlement")
+        .order_by(Transaction.id.desc())
+        .limit(50)
+    ).all()
     runs = db.scalars(select(SplitRun).where(SplitRun.user_id == uid).order_by(SplitRun.id.desc()).limit(50)).all()
     kyc = db.scalar(select(KycRecord).where(KycRecord.user_id == uid))
-    w, b = names(db, txns)
+    w, b = names(db, [*txns, *internal_txns])
 
     def label(r):
         if r.dest_type == "wallet":
@@ -111,6 +128,7 @@ def user_detail(uid: int, request: Request, admin: User = Depends(get_current_ad
         "counts": {"wallets": len(wallets), "beneficiaries": len(benes), "active_rules": sum(1 for r in rules if r.status == "active"),
                    "wallet_balance": sum(wallet_service.balance(db, x) for x in wallets)},
         "transactions": [txn_out(t, w.get(t.wallet_id), b.get(t.beneficiary_id)) for t in txns],
+        "internal_transactions": [txn_out(t, w.get(t.wallet_id), b.get(t.beneficiary_id)) for t in internal_txns],
         "rules": [rule_out(r, label(r)) for r in rules],
         "wallets": [wallet_out(x, wallet_service.stats(db, x)) for x in wallets],
         "beneficiaries": [beneficiary_out(x) for x in benes],  # always masked for admins
@@ -127,28 +145,220 @@ def payin_info(uid: int, admin: User = Depends(get_current_admin), db: Session =
     acct = db.scalar(select(SalaryAccount).where(SalaryAccount.user_id == uid))
     rules = sorted(split_service.active_rules(db, uid), key=lambda r: (r.priority, r.id))
     return {"eligible": ok, "reason": why, "user": {"id": u.id, "name": u.full_name},
-            "account": salary_account_out(acct) if acct and ok else None, "demo_bank_url": DEMO_BANK_URL,
+            "account": salary_account_out(acct) if acct and ok else None,
             "rules": [{"name": r.name, "dest_type": r.dest_type, "method": r.method, "value": r.value, "priority": r.priority} for r in rules],
-            "instructions": "Pay-ins use Paystack's real test-mode flow: send a transfer to this account from the Paystack demo bank app. "
-                            "PaySplit processes the resulting charge.success webhook exactly like a customer's salary."}
+            "instructions": "Transfer the exact amount to this dedicated salary account. PaySplit records the pay-in only after receiving and verifying Paystack's successful payment webhook."}
 
 
-@router.post("/users/{uid}/payin")
-def start_payin(uid: int, body: dict, request: Request, admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    """Records the admin's intent (who, which user, amount, when). The money itself arrives via the provider webhook."""
+@router.post(
+    "/users/{uid}/payin",
+    dependencies=[Depends(rate_limit("admin_payin_create", 10, 60))],
+)
+def start_payin(
+    uid: int,
+    body: dict,
+    request: Request,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Create a tracked admin pay-in request; provider confirmation is separate."""
     u = _customer(db, uid)
     ok, why = _eligibility(db, u)
     if not ok:
         raise conflict(why or "User is not eligible.", "not_eligible")
+
     try:
         amount = naira_to_kobo(body.get("amount"))
     except (ValueError, TypeError):
         raise bad_request("Enter a valid amount.")
+
     if amount <= 0:
         raise bad_request("Enter an amount greater than zero.")
-    audit_service.log(db, "admin.payin_initiated", admin.id, "user", uid, {"amount": amount}, ip=client_ip(request))
-    db.commit()
-    return {"status": "awaiting_provider", "message": "Now make the transfer in the Paystack demo bank. The split appears here once Paystack confirms."}
+
+    with salary_service.salary_user_lock(db, u.id):
+        payin = AdminPayin(
+            admin_id=admin.id,
+            user_id=u.id,
+            amount_kobo=amount,
+            status="pending",
+        )
+        db.add(payin)
+        db.flush()
+
+        audit_service.log(
+            db,
+            "admin.payin_initiated",
+            admin.id,
+            "admin_payin",
+            payin.id,
+            {"user_id": u.id, "amount_kobo": amount},
+            ip=client_ip(request),
+        )
+
+        db.commit()
+        db.refresh(payin)
+
+    return {
+        "payin_id": payin.id,
+        "status": payin.status,
+        "amount_kobo": payin.amount_kobo,
+        "message": (
+            "Transfer the exact amount to the user's dedicated salary account. "
+            "This request updates only after Paystack confirms the payment."
+        ),
+    }
+
+
+@router.get("/payins/{payin_id}")
+def get_payin_status(
+    payin_id: int,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    payin = db.get(AdminPayin, payin_id)
+    if not payin:
+        raise not_found("Pay-in request not found.")
+
+    split_run = (
+        db.scalar(
+            select(SplitRun).where(
+                SplitRun.salary_transaction_id == payin.transaction_id
+            )
+        )
+        if payin.transaction_id
+        else None
+    )
+
+    return {
+        "payin_id": payin.id,
+        "status": payin.status,
+        "amount_kobo": payin.amount_kobo,
+        "candidate_provider_reference": payin.candidate_provider_reference,
+        "provider_reference": payin.provider_reference,
+        "transaction_id": payin.transaction_id,
+        "confirmed_by": payin.confirmed_by,
+        "created_at": payin.created_at,
+        "confirmed_at": payin.confirmed_at,
+        "split_status": split_run.status if split_run else None,
+    }
+
+@router.post("/payins/{payin_id}/reconcile")
+def reconcile_admin_payin(
+    payin_id: int,
+    body: dict,
+    request: Request,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Link a candidate salary credit after explicit admin verification."""
+    payin = db.scalar(
+        select(AdminPayin)
+        .where(AdminPayin.id == payin_id)
+        .with_for_update()
+    )
+    if not payin:
+        raise not_found("Pay-in request not found.")
+
+    if payin.status not in ("review_required", "ambiguous"):
+        raise conflict(
+            "This pay-in has no unresolved salary-credit candidate.",
+            "payin_not_reconcilable",
+        )
+
+    raw_id = body.get("transaction_id")
+    if isinstance(raw_id, bool):
+        raise bad_request("Enter a valid salary transaction ID.")
+
+    try:
+        transaction_id = int(raw_id)
+    except (TypeError, ValueError):
+        raise bad_request("Enter a valid salary transaction ID.")
+
+    if transaction_id <= 0:
+        raise bad_request("Enter a valid salary transaction ID.")
+
+    txn = db.get(Transaction, transaction_id)
+    if not txn:
+        raise not_found("Salary transaction not found.")
+
+    if (
+        txn.user_id != payin.user_id
+        or txn.type != "salary_in"
+        or txn.status != "successful"
+        or txn.amount_kobo != payin.amount_kobo
+        or not payin.candidate_provider_reference
+        or txn.provider_reference != payin.candidate_provider_reference
+    ):
+        raise conflict(
+            "The selected transaction does not match this pay-in candidate.",
+            "payin_transaction_mismatch",
+        )
+
+    already_linked = db.scalar(
+        select(AdminPayin.id).where(
+            AdminPayin.transaction_id == txn.id,
+            AdminPayin.id != payin.id,
+        )
+    )
+    if already_linked:
+        raise conflict(
+            "This salary transaction is already linked to another pay-in.",
+            "payin_transaction_already_linked",
+        )
+
+    payin.status = "confirmed"
+    payin.transaction_id = txn.id
+    payin.provider_reference = txn.provider_reference
+    payin.confirmed_by = admin.id
+    payin.confirmed_at = func.now()
+
+    audit_service.log(
+        db,
+        "admin.payin_reconciled",
+        admin.id,
+        "admin_payin",
+        payin.id,
+        {
+            "user_id": payin.user_id,
+            "amount_kobo": payin.amount_kobo,
+            "transaction_id": txn.id,
+            "provider_reference": txn.provider_reference,
+        },
+        ip=client_ip(request),
+    )
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        constraint_name = getattr(
+            getattr(exc.orig, "diag", None), "constraint_name", None
+        )
+        sqlite_duplicate = (
+            db.get_bind().dialect.name == "sqlite"
+            and "UNIQUE constraint failed: admin_payins.transaction_id"
+            in str(exc.orig)
+        )
+        if (
+            constraint_name == "uq_admin_payins_transaction_id"
+            or sqlite_duplicate
+        ):
+            raise conflict(
+                "This salary transaction is already linked to another pay-in.",
+                "payin_transaction_already_linked",
+            ) from exc
+        raise
+
+    db.refresh(payin)
+
+    return {
+        "payin_id": payin.id,
+        "status": payin.status,
+        "transaction_id": payin.transaction_id,
+        "provider_reference": payin.provider_reference,
+        "confirmed_by": payin.confirmed_by,
+        "confirmed_at": payin.confirmed_at,
+    }
 
 
 @router.get("/salary-transactions")

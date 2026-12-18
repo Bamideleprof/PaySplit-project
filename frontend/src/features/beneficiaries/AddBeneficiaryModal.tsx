@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { beneficiaryCategories, createBeneficiary, listBanks, resolveAccount } from "../../api/beneficiaries";
 import { errMsg } from "../../api/client";
 import { Button } from "../../components/ui/Button";
@@ -11,9 +11,21 @@ import type { Beneficiary } from "../../types";
 
 export function BeneficiaryForm({ onDone, primary = "Save", secondary = "Create Rule" }: { onDone: (b: Beneficiary, createRule: boolean) => void; primary?: string; secondary?: string }) {
   const qc = useQueryClient();
+  const bankListId = useId();
   const banks = useQuery({ queryKey: ["banks"], queryFn: listBanks, staleTime: 3_600_000 });
   const cats = useQuery({ queryKey: ["beneficiary-categories"], queryFn: beneficiaryCategories });
   const [bank, setBank] = useState("");
+  const [bankSearch, setBankSearch] = useState("");
+  const [bankDropdownOpen, setBankDropdownOpen] = useState(false);
+  const visibleBanks = [...(banks.data ?? [])]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .filter((b) => {
+      const query = bankSearch.trim().toLowerCase();
+      if (!query) return true;
+      const name = b.name.trim().toLowerCase();
+      const initials = name.split(/\s+/).map((part) => part[0]).join("");
+      return name.startsWith(query) || initials.startsWith(query.replace(/\s+/g, ""));
+    });
   const [acct, setAcct] = useState("");
   const [category, setCategory] = useState("Family");
   const [narration, setNarration] = useState("");
@@ -38,8 +50,99 @@ export function BeneficiaryForm({ onDone, primary = "Save", secondary = "Create 
   const ready = !!name && !looking;
   return (
     <div className="space-y-3">
-      <Select label="Bank Name *" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. Access Bank" options={(banks.data ?? []).map((b) => ({ value: b.code, label: b.name }))} />
-      {banks.isError && <p role="alert" className="text-xs text-red-600">Couldn't load banks. {errMsg(banks.error)}</p>}
+      <div
+        className="relative"
+        onBlur={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (!next || !event.currentTarget.contains(next)) {
+            setBankDropdownOpen(false);
+          }
+        }}
+      >
+        <label htmlFor={bankListId} className="label">Bank Name *</label>
+
+        <div className="flex gap-2">
+          <input
+            id={bankListId}
+            className="field min-w-0 flex-1"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={bankDropdownOpen}
+            aria-controls={`${bankListId}-options`}
+            value={bankSearch}
+            onFocus={() => setBankDropdownOpen(true)}
+            onChange={(event) => {
+              setBankSearch(event.target.value);
+              setBank("");
+              setBankDropdownOpen(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setBankDropdownOpen(false);
+              if (event.key === "ArrowDown") setBankDropdownOpen(true);
+            }}
+            placeholder="Type to search for a bank..."
+            autoComplete="off"
+          />
+
+          <button
+            type="button"
+            aria-label="Show all banks"
+            aria-expanded={bankDropdownOpen}
+            className="rounded-xl border border-slate-200 bg-white px-4 text-lg text-ink hover:bg-slate-50"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (!bankDropdownOpen) {
+                setBankSearch("");
+                setBank("");
+              }
+              setBankDropdownOpen(!bankDropdownOpen);
+            }}
+          >
+            <span aria-hidden="true">▾</span>
+          </button>
+        </div>
+
+        {bankDropdownOpen && (
+          <div
+            id={`${bankListId}-options`}
+            role="listbox"
+            className="absolute left-0 right-0 z-50 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+          >
+            {visibleBanks.length ? (
+              visibleBanks.map((b) => (
+                <button
+                  key={b.code}
+                  type="button"
+                  role="option"
+                  aria-selected={bank === b.code}
+                  className="block w-full px-3 py-2.5 text-left text-sm text-ink hover:bg-slate-50"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    setBank(b.code);
+                    setBankSearch(b.name);
+                    setBankDropdownOpen(false);
+                  }}
+                >
+                  {b.name}
+                </button>
+              ))
+            ) : (
+              <p className="px-3 py-3 text-sm text-ink-soft">
+                No banks match "{bankSearch}".
+              </p>
+            )}
+          </div>
+        )}
+
+        {banks.isLoading && (
+          <p className="mt-1 text-xs text-ink-soft">Loading banks…</p>
+        )}
+        {banks.isError && (
+          <p role="alert" className="mt-1 text-xs text-red-600">
+            Couldn't load banks. {errMsg(banks.error)}
+          </p>
+        )}
+      </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <Input label="Account Number (10 Digits)" inputMode="numeric" maxLength={10} placeholder="e.g. 1234567898" value={acct} onChange={(e) => setAcct(e.target.value.replace(/\D/g, ""))} />

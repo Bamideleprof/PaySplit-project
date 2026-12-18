@@ -1,15 +1,23 @@
 import re
+import hashlib
+import hmac
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError, bad_request, conflict, unprocessable
+from app.core.config import settings
 from app.domain import statuses as S
 from app.models import KycRecord, User
 from app.providers import registry
 from app.providers.base import ProviderError, ProviderUnavailable
 from app.services import audit_service, notification_service
 from app.workers import queue
+
+
+def _id_fingerprint(number: str) -> str:
+    """One-way keyed fingerprint for matching re-entered BVN/NIN without storing it."""
+    return hmac.new(settings.jwt_secret.encode(), f"paysplit:kyc-id:{number}".encode(), hashlib.sha256).hexdigest()
 
 
 def get_record(db: Session, user: User) -> KycRecord:
@@ -69,6 +77,7 @@ def submit_identity(db: Session, user: User, id_type: str, number: str) -> None:
     except ProviderError as exc:
         raise AppError(502, str(exc), "provider_error")
     rec.id_type, rec.id_last4 = id_type, number[-4:]
+    rec.id_fingerprint = _id_fingerprint(number)
     if not result.found:
         rec.identity_status, user.kyc_status = "failed", S.KYC_ACTION_REQUIRED
         db.commit()
@@ -80,8 +89,16 @@ def submit_identity(db: Session, user: User, id_type: str, number: str) -> None:
 
 def _approve(db: Session, user: User) -> None:
     user.kyc_status = S.KYC_APPROVED
-    notification_service.notify(db, user, "kyc_approved", "Identity approved",
-                                "Your identity has been verified. Set up your salary partitions to get started.", mandatory=True)
+    notification_service.notify(
+        db,
+        user,
+        "kyc_approved",
+        "Identity approved",
+        "Your identity has been verified. Set up your salary partitions to get started.",
+        mandatory=True,
+    )
+    # Provisioning uses the verified user record; sensitive ID numbers are
+    # never included in the background job payload.
     queue.enqueue(db, "provision_salary_account", {"user_id": user.id}, unique_key=f"provision:{user.id}")
 
 
@@ -108,34 +125,63 @@ def start_hosted_session(db: Session, user: User) -> str:
 
 
 def apply_hosted_result(db: Session, res) -> None:
-    rec = db.scalar(select(KycRecord).where(KycRecord.provider == "didit", KycRecord.provider_ref == res.session_id))
-    if not rec and res.vendor_ref.isdigit():
-        rec = db.scalar(select(KycRecord).where(KycRecord.user_id == int(res.vendor_ref)))
+    rec = db.scalar(
+        select(KycRecord).where(
+            KycRecord.provider == "didit",
+            KycRecord.provider_ref == res.session_id,
+        )
+    )
+
     if not rec:
-        raise ValueError(f"No KYC record for hosted session {res.session_id}")
+        raise ValueError(f"No matching Didit session: {res.session_id}")
+
+    if res.vendor_ref != str(rec.user_id):
+        raise ValueError("Didit vendor reference does not match the session owner")
+
     user = db.get(User, rec.user_id)
-    if user.kyc_status == S.KYC_APPROVED:
-        return  # a finalised approval never regresses
+    if not user:
+        raise ValueError("KYC session owner does not exist")
+
+    # Genuine document expiry invalidates a previous approval.
+    # Other late failure events must not reverse an approved account.
+    if user.kyc_status == S.KYC_APPROVED and res.status != "kyc_expired":
+        return
+
     if res.status == "approved":
         rec.identity_status = rec.liveness_status = "approved"
         _approve(db, user)
+
     elif res.status == "in_review":
         rec.identity_status = rec.liveness_status = "pending_review"
         user.kyc_status = S.KYC_PENDING_REVIEW
-    elif res.status in ("declined", "abandoned"):
+
+    elif res.status in ("declined", "abandoned", "expired", "kyc_expired"):
         rec.identity_status = rec.liveness_status = "failed"
         user.kyc_status = S.KYC_ACTION_REQUIRED
-        notification_service.notify(db, user, "kyc_failed", "Verification needs attention",
-                                    "We couldn't complete your identity verification. Please try again.", mandatory=True)
-    audit_service.log(db, "kyc.hosted_result", user.id, "user", user.id, {"result": res.status})
+        notification_service.notify(
+            db, user, "kyc_failed", "Verification needs attention",
+            "We couldn't complete your identity verification. Please try again.",
+            mandatory=True,
+            dedupe_key=f"kyc_failed:{user.id}:{res.event_id}",
+        )
+
+    audit_service.log(
+        db, "kyc.hosted_result", user.id, "user", user.id,
+        {"result": res.status},
+    )
 
 
 def submit_liveness(db: Session, user: User, id_number: str, selfie_b64: str) -> str:
     rec = get_record(db, user)
     if rec.identity_status != "verified" or not rec.id_type:
         raise conflict("Verify your BVN or NIN first.", "identity_required")
-    if id_number[-4:] != rec.id_last4:
+    if id_number[-4:] != rec.id_last4 or (
+        rec.id_fingerprint and not hmac.compare_digest(rec.id_fingerprint, _id_fingerprint(id_number))
+    ):
         raise unprocessable("That ID number does not match the one you verified.")
+    if not rec.id_fingerprint:
+        # Backfill the keyed fingerprint for previously verified customers.
+        rec.id_fingerprint = _id_fingerprint(id_number)
     try:
         res = _provider(user).verify_liveness(rec.id_type, id_number, selfie_b64)
     except ProviderUnavailable:

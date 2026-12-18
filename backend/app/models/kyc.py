@@ -16,6 +16,7 @@ class KycRecord(Base):
     provider: Mapped[str] = mapped_column(String(30), default="dojah")
     id_type: Mapped[str | None] = mapped_column(String(10))  # bvn | nin
     id_last4: Mapped[str | None] = mapped_column(String(4))
+    id_fingerprint: Mapped[str | None] = mapped_column(String(64))  # keyed HMAC; never the raw BVN/NIN
     identity_status: Mapped[str] = mapped_column(String(30), default="not_started")
     liveness_status: Mapped[str] = mapped_column(String(30), default="not_started")
     provider_ref: Mapped[str | None] = mapped_column(String(100))

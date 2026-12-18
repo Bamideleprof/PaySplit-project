@@ -3,6 +3,12 @@ from sqlalchemy import func, select
 from app.models import LedgerEntry, Transaction
 from tests.helpers import onboard, pay_in
 
+from datetime import datetime, timedelta, timezone
+
+from app.providers.base import ProviderUnavailable
+from app.services import reconciliation_service
+from app.domain import statuses as S
+
 K = 100
 
 
@@ -153,3 +159,229 @@ def test_receipts_statements_and_filters(env):
     csv_body = c.get("/v1/statements?format=csv", headers=h).text
     assert "Reference" in csv_body and "600,000.00" in csv_body
     assert c.get("/v1/statements?format=pdf", headers=h).content[:4] == b"%PDF"
+
+
+
+
+def make_stuck_transfer(env, db):
+    """Create one pending beneficiary transfer with a previous unknown outcome."""
+    from tests.helpers import onboard, pay_in
+
+    h = onboard(env)
+    build_brief_setup(env, h)
+
+    env.pay.fail_with = ProviderUnavailable("simulated timeout")
+    pay_in(env, 600_000 * K)
+
+    pending = db.scalars(
+        select(Transaction).where(
+            Transaction.type == S.TX_BENEFICIARY,
+            Transaction.status == S.TX_PENDING,
+        )
+    ).all()
+
+    assert len(pending) == 1, (
+        f"Expected one pending beneficiary transfer, found {len(pending)}"
+    )
+
+    txn = pending[0]
+    backdated = datetime.now(timezone.utc) - timedelta(minutes=10)
+
+    txn.created_at = backdated
+    db.commit()
+    db.refresh(txn)
+
+    age = datetime.now(timezone.utc) - txn.created_at.replace(
+    tzinfo=timezone.utc
+    )
+
+
+    assert age.total_seconds() > 300, "Test transaction is not older than 5 minutes"
+
+    return txn
+
+
+
+def test_reconcile_not_found_does_not_initiate_transfer(env, db):
+    txn = make_stuck_transfer(env, db)
+    calls_before = env.pay.initiate_calls
+
+    result = reconciliation_service.reconcile(db)
+
+    db.refresh(txn)
+
+    assert txn.status == "pending"
+    assert result["resolved"] == 0
+    assert env.pay.initiate_calls == calls_before
+
+
+def test_reconcile_pending_leaves_transfer_untouched(env, db):
+    txn = make_stuck_transfer(env, db)
+    env.pay.verify_override = "pending"
+    attempts_before = txn.attempts
+    calls_before = env.pay.initiate_calls
+
+    reconciliation_service.reconcile(db)
+
+    db.refresh(txn)
+
+    assert txn.status == "pending"
+    assert txn.attempts == attempts_before
+    assert env.pay.initiate_calls == calls_before
+
+
+def test_reconcile_success_settles_transfer(env, db):
+    txn = make_stuck_transfer(env, db)
+    env.pay.verify_override = "success"
+    env.pay.sent[txn.provider_reference] = txn.amount_kobo
+
+    result = reconciliation_service.reconcile(db)
+    db.commit()
+
+
+    db.refresh(txn)
+
+    assert txn.status == "successful"
+    assert result["resolved"] == 1
+    assert ledger_balanced(db)
+
+
+def test_reconcile_confirmed_failure_refunds_transfer(env, db):
+    txn = make_stuck_transfer(env, db)
+    env.pay.verify_override = "failed"
+    calls_before = env.pay.initiate_calls
+
+    result = reconciliation_service.reconcile(db)
+    db.commit()
+
+
+    db.refresh(txn)
+
+    assert txn.status == "failed"
+    assert txn.failure_reason
+    assert result["resolved"] == 1
+    assert env.pay.initiate_calls == calls_before
+    assert ledger_balanced(db)
+
+
+def test_reconcile_ignores_transfer_with_zero_attempts(env, db):
+    txn = make_stuck_transfer(env, db)
+    txn.attempts = 0
+    db.commit()
+
+    calls_before = env.pay.verify_calls
+    initiate_before = env.pay.initiate_calls
+
+    reconciliation_service.reconcile(db)
+
+    db.refresh(txn)
+
+    assert txn.status == "pending"
+    assert txn.provider_reference not in env.pay.verify_references
+    assert env.pay.initiate_calls == initiate_before
+
+
+def test_no_rules_notification_is_not_duplicated_after_worker_crash(env, db, monkeypatch):
+    import pytest
+
+    from app.models import Job, Notification, Transaction
+    from app.workers import queue, runner
+    from tests.helpers import webhook
+
+    onboard(env)
+    env.emails.clear()
+
+    response = webhook(
+        env,
+        "charge.success",
+        {
+            "id": "NO-RULES-CRASH-RETRY",
+            "reference": "NO-RULES-CRASH-RETRY",
+            "amount": 100_000 * K,
+            "status": "success",
+            "currency": "NGN",
+            "channel": "dedicated_nuban",
+            "authorization": {
+                "receiver_bank_account_number": "1029384756",
+            },
+            "customer": {"customer_code": "CUS_1"},
+        },
+    )
+    assert response.status_code == 200
+
+    # Process the webhook job to create the salary transaction and follow-up jobs.
+    assert runner.run_one() is True
+
+    txn = db.scalar(
+        select(Transaction).where(
+            Transaction.provider_reference == "NO-RULES-CRASH-RETRY",
+        )
+    )
+    assert txn is not None
+    auto_split_key = f"autosplit:{txn.id}"
+    notification_key = f"no_rules:{txn.id}"
+
+    # Release the test session's SQLite read transaction before worker commits.
+    db.commit()
+
+    # Complete the salary-received email job first.
+    assert runner.run_one() is True
+
+    class SimulatedWorkerCrash(BaseException):
+        pass
+
+    def crash_before_finish(*args, **kwargs):
+        raise SimulatedWorkerCrash()
+
+    # auto_split commits its work, then the simulated process crashes
+    # before the job can be marked done.
+    with monkeypatch.context() as patch:
+        patch.setattr(queue, "finish", crash_before_finish)
+        with pytest.raises(SimulatedWorkerCrash):
+            runner.run_one()
+
+    job = db.scalar(
+        select(Job).where(
+            Job.type == "auto_split",
+            Job.unique_key == auto_split_key,
+        )
+    )
+    assert job is not None
+    assert job.status == "running"
+
+    # Expire the worker lease so the next worker can reclaim the job.
+    job.locked_at = datetime.now(timezone.utc) - timedelta(minutes=11)
+    db.commit()
+
+    # Retry the same auto_split job after the simulated crash.
+    assert runner.run_one() is True
+
+    db.expire_all()
+
+    notification = db.scalars(
+        select(Notification).where(
+            Notification.kind == "no_rules",
+            Notification.dedupe_key == notification_key,
+        )
+    ).all()
+    assert len(notification) == 1
+
+    # Release the SQLite read transaction before draining queued email jobs.
+    db.commit()
+
+    # Deliver the email queued by the original execution.
+    env.drain()
+
+    no_rules_emails = [
+        email for email in env.emails
+        if email["subject"] == "Salary received, no active rules"
+    ]
+    assert len(no_rules_emails) == 1
+
+    job = db.scalar(
+        select(Job).where(
+            Job.type == "auto_split",
+            Job.unique_key == auto_split_key,
+        )
+    )
+    assert job.status == "done"

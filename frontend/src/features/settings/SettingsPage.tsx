@@ -75,7 +75,7 @@ export default function SettingsPage() {
             <Button loading={saveInc.isPending} onClick={() => saveInc.mutate()}>Save salary details</Button></section>
           <section className="panel space-y-3"><h2 className="font-semibold">Notifications</h2>
             <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs" role="tablist">{(["push", "sms", "email"] as const).map((k) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`rounded-md px-3 py-1 capitalize ${tab === k ? "bg-white shadow" : ""}`}>{k === "email" ? "Email Notifications" : k === "sms" ? "SMS Alerts" : "Push Notifications"}</button>)}</div>
-            <label className="flex items-center justify-between rounded-xl bg-white p-3 text-sm"><span>{tab === "email" ? "Salary received, split results, receipts and failed-transfer alerts by email" : `${tab === "sms" ? "SMS" : "Push"} alerts (coming soon)`}</span>
+            <label className="flex items-center justify-between rounded-xl bg-white p-3 text-sm"><span>{tab === "email" ? "Salary credits, wallet movements, transfer updates and split results by email" : `${tab === "sms" ? "SMS" : "Push"} alerts (coming soon)`}</span>
               <input type="checkbox" role="switch" aria-label={`${tab} notifications`} checked={on(tab)} disabled={tab !== "email"} onChange={(e) => prefs.mutate({ [tab]: e.target.checked })} className="h-5 w-9" /></label>
             <p className="text-xs text-ink-faint">Security and account notices are always sent. Notification settings never change how your money moves.</p></section>
           <section className="panel space-y-3"><h2 className="font-semibold">Security</h2><PasswordCard /></section>

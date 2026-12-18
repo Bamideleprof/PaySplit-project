@@ -3,11 +3,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
-from app.domain.ledger_rules import Line
-from app.models.ledger import LedgerAccount, LedgerEntry
+from app.domain.ledger_rules import Line, UnbalancedJournal
 from app.models.transaction import Transaction
 from app.services import ledger_service
-
 
 @pytest.fixture
 def db():
@@ -51,7 +49,7 @@ def test_unbalanced_journal_rejected(db):
     )
     db.add(txn)
     db.flush()
-    with pytest.raises(Exception):
+    with pytest.raises(UnbalancedJournal):
         ledger_service.post(db, txn, [
             (ledger_service.POOL, "debit", 100_000),
             (ledger_service.salary_code(1), "credit", 50_000),

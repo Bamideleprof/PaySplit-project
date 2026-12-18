@@ -10,9 +10,9 @@ class ProfileBasicsIn(BaseModel):
 
 class IdentityIn(BaseModel):
     id_type: Literal["bvn", "nin"]
-    id_number: str = Field(min_length=11, max_length=11)
+    id_number: str = Field(min_length=11, max_length=11, pattern=r"^\d{11}$")
 
 
 class LivenessIn(BaseModel):
-    id_number: str = Field(min_length=11, max_length=11)
+    id_number: str = Field(min_length=11, max_length=11, pattern=r"^\d{11}$")
     selfie_image: str = Field(min_length=100, max_length=8_000_000)

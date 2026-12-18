@@ -23,14 +23,14 @@ Items marked **[fill in]** depend on things only you can confirm (your hosting a
 - **Double-entry ledger, append-only.** Every movement is a balanced journal (debits = credits) of immutable entries. Balances are always derived from entries. Reversals and failures post new journals, never edits. A transfer's money moves through a `PAYOUT_CLEARING` account while it is in flight, so funds are committed (and cannot be allocated twice) before the bank confirms.
 - **Core logic has no vendor imports.** `domain/split_engine.py` is a pure function (the 600,000 example is a unit test). `services/` talks to ports in `providers/base.py`, and adapters sit behind a region router.
 
-## Integrations (all real sandbox/test mode, never mocked in app code)
+## Integrations and verification status
 
 | Need | Choice | Why |
 |---|---|---|
-| Salary account, payouts, bank lookup | **Paystack (test mode)** | Dedicated virtual accounts, Transfer API with caller-supplied references (needed for idempotency), `charge.success` / `transfer.*` webhooks, free test mode. |
+| Salary account, payouts, bank lookup | **Paystack** | Active payment adapter. Supports salary-account operations, bank lookup, beneficiary transfers and Paystack webhook events. Live account provisioning, credits and transfers still require end-to-end verification with merchant credentials. |
 | Nigeria KYC (BVN/NIN + selfie) | **Dojah (sandbox)** | Covers BVN, NIN and a selfie match in one vendor with a free sandbox. |
 | International KYC (ID + liveness) | **Didit (hosted flow + signed webhook)** | Free tier, hosted capture page means no camera/ID-document code of our own, HMAC-signed webhook with timestamp for replay protection. |
-| Email | **Resend** | Free tier, one HTTPS call. Without a key (development only) emails and codes are logged instead of sent. |
+| Email | **Brevo Transactional Email API** | Sends transactional email over HTTPS. Without API configuration, development logs email activity instead of sending. |
 | Errors | **Sentry** (optional, `SENTRY_DSN`) | Free tier, one line to enable. |
 
 Fakes exist only in tests (`tests/conftest.py`): they replace outbound network calls but keep the real signature checks and webhook parsing, so tests exercise our real code.
@@ -53,8 +53,8 @@ Fakes exist only in tests (`tests/conftest.py`): they replace outbound network c
 
 ## Testing
 
-- 40 backend tests: split engine rules (skip-not-partial, percent of original salary, ordering, rounding), ledger invariants, auth flow, KYC gate, rule validation, duplicate webhooks, failed and timed-out transfers, idempotent moves, receipts/statements, Didit signature and replay checks, admin access. They pass on SQLite and on PostgreSQL.
-- 3 frontend unit tests for money formatting and parsing; the production build type-checks the whole app.
+- 161 backend tests passed in the latest recorded full-suite run. Coverage includes split rules, ledger invariants, authentication, KYC, Paystack provider behavior and webhook handling, retries, duplicate events, receipts/statements and admin access. Provider fakes prevent the tests from establishing live payment-provider readiness.
+- 7 frontend tests passed in the latest recorded run, and the production build completed successfully.
 
 ## Hosting **[fill in]**
 
@@ -63,8 +63,8 @@ Webhook URLs to register once deployed: `<api-url>/v1/webhooks/paystack` and `<a
 
 ## Known gaps (stated honestly)
 
-- Admin "Pay salary" cannot create money. Paystack test mode has no pay-in API, so the admin records the intent and completes the transfer in Paystack's demo bank. The split then runs from the real webhook.
-- The BVN texted-code step in the Figma is not built; identity is verified by lookup plus a selfie match.
-- Push and SMS notifications are not implemented (email and in-app are).
-- Not tested against live Paystack, Dojah or Didit sandboxes from this build environment. Their request shapes follow the published docs and should be confirmed with your keys.
+- Admin pay-in requests do not create money. A salary credit is recorded only after the backend receives and verifies the corresponding Paystack payment webhook.
+- The BVN texted-code step in the Figma is not built. Nigerian identity verification uses Dojah; international identity verification uses Didit's hosted flow. Eligibility for a Paystack salary account must be confirmed separately and should not be inferred from KYC approval alone.
+- Push and SMS notifications are not implemented (email and in-app are). Transaction emails are queued after successful business-state changes; pending requests and rejected validation attempts are not reported as completed transactions.
+- Live Paystack payment flows have not been established by the automated tests. Verify Paystack, Dojah and Didit integrations against their appropriate sandbox/test environments with merchant credentials before production use.
 - Account closure and data export (scope section 6) are not implemented.

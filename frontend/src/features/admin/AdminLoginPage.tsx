@@ -10,7 +10,7 @@ export default function AdminLoginPage() {
   return (
     <div className="min-h-screen bg-white">
       <header className="border-b border-slate-100 px-6 py-4"><Logo /></header>
-      <main className="mx-auto mt-20 max-w-sm px-4"><h1 className="text-center text-xl font-semibold">Welcome back!</h1><p className="mb-6 text-center text-xs text-ink-soft">Admin sign in</p><LoginForm admin doLogin={adminLogin} /></main>
+      <main id="main" className="mx-auto mt-20 max-w-sm px-4"><h1 className="text-center text-xl font-semibold">Welcome back!</h1><p className="mb-6 text-center text-xs text-ink-soft">Admin sign in</p><LoginForm admin doLogin={adminLogin} /></main>
     </div>
   );
 }

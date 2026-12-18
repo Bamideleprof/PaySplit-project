@@ -138,7 +138,8 @@ def refresh_run(db: Session, run: SplitRun, user: User | None = None) -> None:
         done = sum(a.allocated_amount for a in run.allocations if a.status == S.AL_SUCCESS)
         notification_service.notify(db, user, "split_" + new, titles[new],
                                     f"NGN {done / 100:,.2f} of your NGN {run.salary_amount / 100:,.2f} salary was allocated. "
-                                    f"NGN {run.remaining_amount / 100:,.2f} remains in your salary account.")
+                                    f"NGN {run.remaining_amount / 100:,.2f} remains in your salary account.",
+                                    dedupe_key=f"split_result:{run.id}:{new}")
 
 
 def auto_split(db: Session, txn_id: int) -> None:
@@ -147,8 +148,14 @@ def auto_split(db: Session, txn_id: int) -> None:
     if user.kyc_status != S.KYC_APPROVED:
         return
     if not active_rules(db, user.id):
-        notification_service.notify(db, user, "no_rules", "Salary received, no active rules",
-                                    "Your salary is waiting in your salary account. Create and activate a split rule, then tap Run Now.")
+        notification_service.notify(
+            db,
+            user,
+            "no_rules",
+            "Salary received, no active rules",
+            "Your salary is waiting in your salary account. Create and activate a split rule, then tap Run Now.",
+            dedupe_key=f"no_rules:{txn.id}",
+        )
         return
     run_for_salary(db, user, txn, "auto")
 
